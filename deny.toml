@@ -1,0 +1,25 @@
+# 依赖许可证与安全策略（T-06 骨架期，零外部依赖，仍保留完整三段结构）
+# 版本口径：本文件在首次 cargo deny check 跑通后回填实际 cargo-deny 版本号（G-04）。
+
+[advisories]
+version = 2
+yanked = "warn"
+
+[licenses]
+version = 2
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Unicode-3.0",
+  "Zlib",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+deny = []

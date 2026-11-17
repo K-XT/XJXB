@@ -1,0 +1,10 @@
+# Rust 构建产物
+target/
+
+# Python 字节码与缓存（校验器为 Python 3，P-1 双保险之一）
+__pycache__/
+*.pyc
+
+# 系统文件与本地工具配置
+.DS_Store
+.codeartsdoer/

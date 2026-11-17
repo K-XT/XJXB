@@ -1,0 +1,3 @@
+# 测试模块内允许 unwrap（spec §6.2-6）。
+# 骨架期不启用 unused_crate_dependencies（spec §5.2.1-8 明示，T-07 起生效）。
+allow-unwrap-in-tests = true

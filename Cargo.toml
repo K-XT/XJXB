@@ -1,0 +1,34 @@
+[workspace]
+members = [
+    "crates/sc-core",
+    "crates/sc-parser",
+    "crates/sc-index",
+    "crates/sc-gateway",
+    "crates/sc-store",
+    "crates/sc-tools",
+    "crates/sc-agent",
+    "crates/sc-ingest",
+    "crates/sc-cli",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+sc-core = { path = "crates/sc-core" }
+sc-parser = { path = "crates/sc-parser" }
+sc-index = { path = "crates/sc-index" }
+sc-gateway = { path = "crates/sc-gateway" }
+sc-store = { path = "crates/sc-store" }
+sc-tools = { path = "crates/sc-tools" }
+sc-agent = { path = "crates/sc-agent" }
+sc-ingest = { path = "crates/sc-ingest" }
+sc-cli = { path = "crates/sc-cli" }
+
+[workspace.lints.clippy]
+unwrap_used = "deny"

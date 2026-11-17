@@ -1,0 +1,17 @@
+[package]
+name = "sc-tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+sc-core = { workspace = true }
+sc-parser = { workspace = true }
+sc-index = { workspace = true }
+sc-store = { workspace = true }
+sc-gateway = { workspace = true }
+
+[lints]
+workspace = true

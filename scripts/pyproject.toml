@@ -1,0 +1,6 @@
+[project]
+name = "scverify"
+version = "0.1.0"
+description = "星际学伴 T-06 工程骨架校验工具（仅标准库，零第三方依赖）"
+requires-python = ">=3.11"
+dependencies = []

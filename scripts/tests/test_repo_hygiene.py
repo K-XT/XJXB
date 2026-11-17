@@ -1,0 +1,105 @@
+"""仓库卫生与语言分层的负向用例：M-06/M-07/M-12…M-15、L5 越界与 I-1…I-4。"""
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import check_repo_hygiene
+from tests import support
+
+
+class TestRepoHygiene(unittest.TestCase):
+    def test_forward_all_checks_pass(self):
+        with support.temp_repo() as root:
+            for name, check_fn, (ok, evidence, details) in check_repo_hygiene.run_checks(root):
+                self.assertTrue(ok, f"{name}: {evidence} {details}")
+
+    def test_m06_ts_in_crates_is_red(self):
+        with support.temp_repo() as root:
+            support.write(root / "crates/sc-core/src/x.ts", "export {};\n")
+            ok, evidence, details = check_repo_hygiene.check_file_whitelist(root)
+            self.assertFalse(ok)
+            self.assertIn("L1 不允许 .ts", "\n".join(details))
+
+    def test_m07_abs_path_is_red(self):
+        with support.temp_repo() as root:
+            marker = "/" + "Users/" + "somebody"
+            justfile = root / "justfile"
+            justfile.write_text(justfile.read_text(encoding="utf-8") + f"\n# {marker}\n", encoding="utf-8")
+            ok, evidence, details = check_repo_hygiene.check_abs_path(root)
+            self.assertFalse(ok)
+            self.assertIn("绝对路径", "\n".join(details))
+
+    def test_m12_sh_in_scripts_is_red(self):
+        with support.temp_repo() as root:
+            support.write(root / "scripts/x.sh", "echo x\n")
+            ok, evidence, details = check_repo_hygiene.check_file_whitelist(root)
+            self.assertFalse(ok)
+            self.assertIn("L2 不允许 .sh", "\n".join(details))
+
+    def test_m13_third_party_import_is_red(self):
+        with support.temp_repo() as root:
+            support.write(root / "scripts/sneaky.py", "import requests\n")
+            ok, evidence, details = check_repo_hygiene.check_script_stdlib_only(root)
+            self.assertFalse(ok)
+            self.assertIn("非标准库依赖 requests", "\n".join(details))
+
+    def test_m14_py_in_crates_is_red(self):
+        with support.temp_repo() as root:
+            support.write(root / "crates/sc-core/src/model.py", "VALUE = 1\n")
+            ok, evidence, details = check_repo_hygiene.check_file_whitelist(root)
+            self.assertFalse(ok)
+            self.assertIn("L1 不允许 .py", "\n".join(details))
+
+    def test_m15_pyproject_dependency_is_red(self):
+        with support.temp_repo() as root:
+            support.write(
+                root / "scripts/pyproject.toml",
+                '[project]\nname = "scverify"\nrequires-python = ">=3.11"\ndependencies = ["pyyaml"]\n',
+            )
+            ok, evidence, details = check_repo_hygiene.check_py_deps_empty(root)
+            self.assertFalse(ok)
+            self.assertIn("pyyaml", "\n".join(details))
+
+    def test_l5_platform_binding_is_red(self):
+        with support.temp_repo() as root:
+            support.write(root / "ui/bridge/bridge.js", "// bridge\n")
+            ok, evidence, details = check_repo_hygiene.check_file_whitelist(root)
+            self.assertFalse(ok)
+            self.assertIn("L5", "\n".join(details))
+
+    def test_l4_markdown_is_allowed(self):
+        with support.temp_repo() as root:
+            support.write(root / "README.md", "# 说明\n")
+            ok, evidence, details = check_repo_hygiene.check_file_whitelist(root)
+            self.assertTrue(ok, details)
+
+    def test_invariants_i1_to_i4(self):
+        with support.temp_repo() as root:
+            lines = check_repo_hygiene.invariant_lines(root)
+            self.assertIn("I-1 rust_sources=9 suffixes=[.rs]", lines)
+            self.assertIn("I-2 tool_sources=16 suffixes=[.py]", lines)
+            self.assertIn("I-3 non_rust_sources=16 all_in=tool_layer", lines)
+            self.assertIn("I-4 forbidden_hits=0", lines)
+
+    def test_l4_crate_readme_is_allowed(self):
+        with support.temp_repo() as root:
+            support.write(root / "crates/sc-core/README.md", "# 说明\n")
+            ok, evidence, details = check_repo_hygiene.check_file_whitelist(root)
+            self.assertTrue(ok, details)
+            layer = check_repo_hygiene.layer_of("crates/sc-core/README.md")
+            self.assertEqual(layer.layer_id, "L4")
+
+    def test_i4_forbidden_set_includes_sh(self):
+        with support.temp_repo() as root:
+            support.write(root / "scripts/x.sh", "echo x\n")
+            ok, evidence, details = check_repo_hygiene.check_forbidden_artifacts(root)
+            self.assertFalse(ok)
+            self.assertIn("hits=1", evidence)
+            self.assertIn(".sh", "\n".join(details))
+
+
+if __name__ == "__main__":
+    unittest.main()
