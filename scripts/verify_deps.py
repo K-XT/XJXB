@@ -16,7 +16,8 @@ from scverify import cargo, contracts, report
 from scverify.scan import read_text
 
 ALLOWED_HEADER = "| crate | 允许依赖的 workspace crate |"
-SPEC_RELATIVE = Path(".codeartsdoer/specs/workspace_skeleton/spec.md")
+SPEC_RELATIVE = Path("docs/specs/workspace_skeleton/spec.md")
+SPEC_FALLBACK = Path(".codeartsdoer/specs/workspace_skeleton/spec.md")
 FORBIDDEN_IN_CORE = ("reqwest", "tokio", "tauri")
 
 
@@ -262,6 +263,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     root = Path(args.root).resolve()
     spec_path = root / SPEC_RELATIVE
+    if not spec_path.exists():
+        spec_path = root / SPEC_FALLBACK
 
     if not spec_path.exists():
         report.report_fail("允许依赖矩阵可读取", "load_allowed_edges", f"missing={spec_path}")

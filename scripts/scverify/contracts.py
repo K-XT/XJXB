@@ -85,6 +85,7 @@ LANGUAGE_LAYER_RULES = (
 )
 
 SCAN_EXCLUDED_DIRS = (
+    ".arts",
     ".codeartsdoer",
     ".git",
     "__pycache__",
