@@ -79,10 +79,30 @@ class TestRepoHygiene(unittest.TestCase):
     def test_invariants_i1_to_i4(self):
         with support.temp_repo() as root:
             lines = check_repo_hygiene.invariant_lines(root)
-            self.assertIn("I-1 rust_sources=9 suffixes=[.rs]", lines)
-            self.assertIn("I-2 tool_sources=16 suffixes=[.py]", lines)
-            self.assertIn("I-3 non_rust_sources=16 all_in=tool_layer", lines)
+            rust_count = len(list((root / "crates").rglob("*.rs")))
+            py_count = len(list((root / "scripts").rglob("*.py")))
+            self.assertIn(f"I-1 rust_sources={rust_count} suffixes=[.rs]", lines)
+            self.assertIn(f"I-2 tool_sources={py_count} suffixes=[.py]", lines)
+            self.assertIn(f"I-3 non_rust_sources={py_count} all_in=tool_layer", lines)
             self.assertIn("I-4 forbidden_hits=0", lines)
+
+    def test_skeleton_phase_crate_can_exit_scope(self):
+        with support.temp_repo() as root:
+            entry = root / "crates/sc-core/src/lib.rs"
+            entry.write_text(
+                "//! 职责：测试用。\n//! 组件：A7。\n//! 本 crate 不做：无。\n\npub struct KpId;\n",
+                encoding="utf-8",
+            )
+
+            original = set(check_repo_hygiene.SKELETON_PHASE_CRATES)
+            check_repo_hygiene.SKELETON_PHASE_CRATES.add("sc-core")
+            try:
+                self.assertFalse(check_repo_hygiene.check_skeleton_size(root)[0])
+                check_repo_hygiene.SKELETON_PHASE_CRATES.discard("sc-core")
+                self.assertTrue(check_repo_hygiene.check_skeleton_size(root)[0])
+            finally:
+                check_repo_hygiene.SKELETON_PHASE_CRATES.clear()
+                check_repo_hygiene.SKELETON_PHASE_CRATES.update(original)
 
     def test_l4_crate_readme_is_allowed(self):
         with support.temp_repo() as root:

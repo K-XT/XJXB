@@ -49,7 +49,7 @@
 | ID | 任务 | 对应 | crate | 状态 | 进度 |
 | --- | --- | --- | --- | --- | --- |
 | T-06 | workspace + 9 个 crate 骨架 + `justfile` + CI 全绿 | — | 全部 | 进行中 | `[■■■■■■■■□□]` 75% |
-| T-07 | `sc-core`：实体、`KpId`/`NodeId`（ULID）、错误类型 | F3 F5 | `sc-core` | 未开始 | `[□□□□□□□□□□]` 0% |
+| T-07 | `sc-core`：实体、`KpId`/`NodeId`（ULID）、错误类型 | F3 F5 | `sc-core` | 进行中 | `[■■■■■■■■■□]` 93% |
 | T-08 | `sc-store`：云表 CRUD 封装 + 本地 `redb` 缓存 + `credit_ledger` | F9 | `sc-store` | 未开始 | `[□□□□□□□□□□]` 0% |
 
 ### 2.2 采集与解析（第 2–3 周）

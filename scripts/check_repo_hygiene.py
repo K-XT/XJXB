@@ -14,6 +14,7 @@ from scverify import contracts, report
 from scverify.scan import find_lines, iter_files, layer_of, path_owner, read_text
 
 ENTRY_MAX_LINES = 15
+SKELETON_PHASE_CRATES = set(contracts.EXPECTED_MEMBER_NAMES) - {"sc-core"}
 BUSINESS_KEYWORDS = ("struct ", "enum ", "impl ", "trait ", "use ", "const ", "static ")
 ABS_PATH_MARKERS = ("/" + "Users/", "/" + "home/")
 LOCAL_TOOL_MODULES = (
@@ -107,10 +108,20 @@ def check_crate_header(root):
 
 
 def check_skeleton_size(root):
+    """仅对"骨架期 crate"断言入口体积与无业务关键字。
+
+    某个 crate 进入业务切片时，把它从 SKELETON_PHASE_CRATES 移除即可，
+    无需删除断言本身，避免 T-06 的骨架约束被整体废除。
+    """
     violations = []
     entries = _entry_files(root)
+    checked = 0
     for path in entries:
         rel = path.relative_to(root).as_posix()
+        crate = rel.split("/")[1] if rel.startswith("crates/") else ""
+        if crate not in SKELETON_PHASE_CRATES:
+            continue
+        checked += 1
         text = read_text(path)
         line_count = len(text.splitlines())
         if line_count > ENTRY_MAX_LINES:
@@ -122,7 +133,7 @@ def check_skeleton_size(root):
             if keyword in code_text:
                 violations.append(f"{rel} :: 出现业务关键字 {keyword.strip()}")
     ok = not violations
-    return ok, f"entries={len(entries)} violations={len(violations)}", violations
+    return ok, f"entries={len(entries)} checked={checked} violations={len(violations)}", violations
 
 
 def check_script_stdlib_only(root):
