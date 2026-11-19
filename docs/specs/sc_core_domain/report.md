@@ -79,6 +79,14 @@ SC-A12 已加入 CI **第 12 步**：`cargo test -p sc-core --release perf_ -- -
 - 修复（2026-11-19）：`perf_tree_10k` 改为生成唯一标题 `根{index}`，并新增 `assert!(result.is_ok(), ...)`；本机 `cargo check`/`clippy`/`fmt` 均 exit 0，**测试运行仍需 CI 复跑**。
 - 结论：第 12 步本次结果**不能记 SC-A12 通过**；待 CI 复跑后，以 `ok=true` 且两值在预算内为准。
 
+### 第 7 步失败根因（2026-11-19，run 44487568040）
+
+- 步骤结果：`7 静态门禁（fmt / clippy / deny）` failure；第 8–15 步全部 skipped（含第 12 步性能）。
+- 日志：`[ERROR] failed to load advisory database: parse error: .../RUSTSEC-2026-0480.md: TOML parse error at line 11, column 8`。
+- 判定：**不是 `deny.toml` 的 schema 问题**，而是 `cargo-deny 0.16.3` 无法解析 2026 年新增的 RustSec 条目。
+- 佐证：本机 `cargo fmt --all -- --check` 与 `cargo clippy --workspace --all-targets -- -D warnings` 均 exit 0，第 7 步前两条门禁为绿。
+- 修复：`ci.yml` 的 `cargo-deny@0.16.3` → **`cargo-deny@0.21.0`**（2026-11-16 发布的稳定版），待 CI 复跑确认第 7 步转绿；未放宽 `allow`、未跳过 advisories、未改 `-D warnings`。
+
 ## 7. 偏差与待确认登记
 
 ### U-1…U-10（已按建议值执行）

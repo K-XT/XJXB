@@ -46,7 +46,7 @@ jobs:
       - name: 4 安装 just / cargo-nextest / cargo-deny（版本钉住）
         uses: taiki-e/install-action@v2
         with:
-          tool: just@1.36.0,cargo-nextest@0.9.98,cargo-deny@0.16.3
+          tool: just@1.36.0,cargo-nextest@0.9.98,cargo-deny@0.21.0
 
       - name: 5 校验器自证
         run: just verify-self
