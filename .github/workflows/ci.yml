@@ -72,22 +72,25 @@ jobs:
       - name: 12 性能预算（release，仅 ignored）
         run: cargo test -p sc-core --release perf_ -- --ignored --nocapture
 
-      - name: "13 [skipped][T-09] 快照校验"
+      - name: 13 性能预算（sc-store，release，仅 ignored）
+        run: cargo test -p sc-store --release perf_ -- --ignored --nocapture
+
+      - name: "14 [skipped][T-09] 快照校验"
         if: ${{ false }}
         run: 'echo "SKIPPED: 快照校验将在 T-09 启用"'
         # 启用时改为：cargo insta test --check
 
-      - name: "14 [skipped][T-24] WASM 构建"
+      - name: "15 [skipped][T-24] WASM 构建"
         if: ${{ false }}
         run: 'echo "SKIPPED: WASM 构建将在 T-24 启用"'
         # 启用时改为：trunk build --release
 
-      - name: "15 [skipped][T-01] 桌面壳构建"
+      - name: "16 [skipped][T-01] 桌面壳构建"
         if: ${{ false }}
         run: 'echo "SKIPPED: 桌面壳构建将在 T-01 启用"'
         # 启用时改为：cargo tauri build --no-bundle
 
-      - name: 16 门禁摘要
+      - name: 17 门禁摘要
         if: always()
         run: |
           echo "必过步骤：verify-self / verify-deps / check / test / verify-hygiene / verify-placeholders / verify-ci"
