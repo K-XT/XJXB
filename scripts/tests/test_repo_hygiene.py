@@ -120,6 +120,50 @@ class TestRepoHygiene(unittest.TestCase):
             self.assertIn("hits=1", evidence)
             self.assertIn(".sh", "\n".join(details))
 
+    def test_l6_html_json_md_allowed(self):
+        with support.temp_repo() as root:
+            support.write(root / "fixtures/web/a.html", "<html></html>\n")
+            support.write(root / "fixtures/web/expected/a.json", "{}\n")
+            support.write(root / "fixtures/web/expected/REVIEW.md", "# review\n")
+            ok, evidence, details = check_repo_hygiene.check_file_whitelist(root)
+            self.assertTrue(ok, details)
+
+    def test_l6_unregistered_suffix_is_red(self):
+        with support.temp_repo() as root:
+            support.write(root / "fixtures/web/a.yml", "a: 1\n")
+            ok, evidence, details = check_repo_hygiene.check_file_whitelist(root)
+            self.assertFalse(ok)
+            self.assertIn("fixtures/web/a.yml", "\n".join(details))
+
+    def test_l6_prefix_outside_fixtures_is_red(self):
+        with support.temp_repo() as root:
+            support.write(root / "frontend/a.html", "<html></html>\n")
+            ok, evidence, details = check_repo_hygiene.check_file_whitelist(root)
+            self.assertFalse(ok)
+            self.assertIn("frontend/a.html", "\n".join(details))
+
+    def test_l6_content_cloud_keyword_is_red(self):
+        with support.temp_repo() as root:
+            keyword = "api" + "_key"
+            support.write(root / "fixtures/web/bad.html", keyword + "\n")
+            ok, evidence, details = check_repo_hygiene.check_cloud_keyword(root)
+            self.assertFalse(ok)
+            self.assertIn("红线词", "\n".join(details))
+
+    def test_l6_content_abs_path_is_red(self):
+        with support.temp_repo() as root:
+            marker = "/" + "Users/" + "x"
+            support.write(root / "fixtures/web/bad.html", marker + "\n")
+            ok, evidence, details = check_repo_hygiene.check_abs_path(root)
+            self.assertFalse(ok)
+
+    def test_l6_content_js_artifact_is_red(self):
+        with support.temp_repo() as root:
+            support.write(root / "fixtures/web/x.js", "console.log(1)\n")
+            ok, evidence, details = check_repo_hygiene.check_forbidden_artifacts(root)
+            self.assertFalse(ok)
+            self.assertIn("hits=1", evidence)
+
 
 if __name__ == "__main__":
     unittest.main()

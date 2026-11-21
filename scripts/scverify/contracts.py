@@ -18,6 +18,33 @@ class LayerRule(NamedTuple):
     owner_task: str
 
 
+class ExternalDependency(NamedTuple):
+    """外部依赖白名单条目：字段即契约。"""
+
+    name: str
+    version: str
+    license: str
+    owner_task: str
+    kind: str
+
+
+EXTERNAL_DEPENDENCY_WHITELIST = (
+    ExternalDependency(
+        name="redb",
+        version="=2.6.4",
+        license="MIT OR Apache-2.0",
+        owner_task="T-08",
+        kind="direct",
+    ),
+    ExternalDependency(
+        name="libc",
+        version="0.2.191",
+        license="MIT OR Apache-2.0",
+        owner_task="T-08",
+        kind="transitive",
+    ),
+)
+
 EXPECTED_MEMBER_COUNT = 9
 
 EXPECTED_ALLOWED_EDGE_COUNT = 21
@@ -82,6 +109,14 @@ LANGUAGE_LAYER_RULES = (
         allowed_manifest_basenames=(),
         owner_task="T-02/T-12/T-34/T-24",
     ),
+LayerRule(
+    layer_id="L6",
+    name="测试夹具",
+    path_prefixes=("fixtures/",),
+    allowed_source_suffixes=(".html", ".json", ".md", ".bin", ".txt"),
+    allowed_manifest_basenames=(),
+    owner_task="T-09",
+),
 )
 
 SCAN_EXCLUDED_DIRS = (

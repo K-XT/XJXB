@@ -1,6 +1,6 @@
 # T-07 交付报告 · sc-core 领域核心首个业务切片
 
-> 日期：2026-11-19 ｜ 状态：**进行中（13/14 项 SC-A 已验证；SC-A12 的 10k 树用例首次失败、已修复，待 CI 复跑回填）**
+> 日期：2026-11-19 ｜ 状态：**进行中（13/14 项 SC-A 已验证；SC-A12 本机通过，SC-A13 doctest 触发 rustdoc ICE）**
 > 上游需求：`docs/specs/sc_core_domain/spec.md`（54 条 SC-E）
 > 上游方案：`docs/specs/sc_core_domain/design.md`
 > 任务清单：`docs/specs/sc_core_domain/tasks.md`（37 项已落地）
@@ -64,7 +64,7 @@
 | SC-A8 | `#![feature` 扫描 → 0 |
 | SC-A14 | `verify_deps` → 9/9、`edges=21` |
 
-## 6. CI 结果（6 项通过；SC-A12 部分通过、部分失败后已修复待复跑）
+## 6. CI 与本机复测（SC-A12 通过；SC-A13 ICE）
 
 主测试步骤：除 `perf_budget.rs` 的 3 个 `#[ignore]` 显示为 ignored（黄色）外，其余全部绿。
 
@@ -72,12 +72,13 @@
 
 SC-A12 已加入 CI **第 12 步**：`cargo test -p sc-core --release perf_ -- --ignored --nocapture`。
 
-### SC-A12 第 12 步实测（2026-11-19）
+### SC-A12 本机实测（2026-11-19）
 
 - 单 KP：`p95_ms=0 budget_ms=1 samples=1000` → **通过**。
 - 10k 树：`tree_10k_ms=0 budget_ms=50 nodes=10000 ok=false` → **失败**。耗时在预算内，但 `KnowledgeTree::try_new` 返回 `Err`，原因是 10,000 个根节点标题全部为 `"根"`，触发 `DuplicateSiblingTitle`。原测试只断言耗时、未断言构建成功，因此 `test result: ok` 具有误导性。
 - 修复（2026-11-19）：`perf_tree_10k` 改为生成唯一标题 `根{index}`，并新增 `assert!(result.is_ok(), ...)`；本机 `cargo check`/`clippy`/`fmt` 均 exit 0，**测试运行仍需 CI 复跑**。
-- 结论：第 12 步本次结果**不能记 SC-A12 通过**；待 CI 复跑后，以 `ok=true` 且两值在预算内为准。
+- 本机复测（2026-11-19）：`cargo test -p sc-core --release perf_ -- --ignored --nocapture` → `p95_ms=0 budget_ms=1 samples=1000`、`tree_10k_ms=1 budget_ms=50 nodes=10000 ok=true`，3 passed。**SC-A12 通过**。
+- 补充实测：`cargo test -p sc-core` 功能测试全部 passed，但 doctest 阶段 `src/librustdoc/doctest.rs:607` 触发 rustdoc ICE（exit 101）；SC-A13 因此未通过，属工具链缺陷。
 
 ### 第 7 步失败根因（2026-11-19，run 44487568040）
 
@@ -124,4 +125,4 @@ SC-A12 补 `--ignored`；`finish` 定 `pub(crate)`；`kp_rules` 固定 7+7；doc
 
 ## 9. 未验证项汇总
 
-仅 SC-A12（性能预算）未执行：需 `--ignored` release 运行；其余 13 项 SC-A 已验证。`just`/`nextest`/`deny`/`trybuild` 仍缺失，性能数据未取得。**SC-A12 未闭合前，T-07 不得标“完成”。**
+仅 SC-A13（`--doc`）未通过：本机触发 rustdoc ICE（exit 101）。其余 13 项 SC-A（含 SC-A12）已验证。**SC-A13 未闭合前，T-07 不得标“完成”。**

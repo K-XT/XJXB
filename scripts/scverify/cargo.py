@@ -39,7 +39,14 @@ def package_names(metadata_json: dict) -> dict:
 
 
 def member_names(metadata_json: dict) -> list:
-    return sorted(package["name"] for package in metadata_json["packages"])
+    workspace_members = set(metadata_json.get("workspace_members", ()))
+    if not workspace_members:
+        return sorted(package["name"] for package in metadata_json["packages"])
+    return sorted(
+        package["name"]
+        for package in metadata_json["packages"]
+        if package["id"] in workspace_members
+    )
 
 
 def normal_edges(metadata_json: dict) -> list:

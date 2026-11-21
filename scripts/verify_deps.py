@@ -235,12 +235,19 @@ def check_external_deps(metadata_json, root=None):
         for package in metadata_json["packages"]
         if package["name"] not in workspace_names
     )
-    ok = not external
-    return _result(
-        ok,
-        f"packages={len(metadata_json['packages'])} external={len(external)}",
-        [f"外部依赖 {name}" for name in external],
+    whitelist = {entry.name for entry in contracts.EXTERNAL_DEPENDENCY_WHITELIST}
+    external_names = set(external)
+    unlisted = sorted(external_names - whitelist)
+    stale = sorted(whitelist - external_names)
+    ok = not unlisted and not stale
+    evidence = (
+        f"packages={len(metadata_json['packages'])} external={len(external)} "
+        f"whitelisted={len(external_names & whitelist)} "
+        f"unlisted={len(unlisted)} stale={len(stale)}"
     )
+    details = [f"未登记外部依赖 {name}" for name in unlisted]
+    details.extend(f"白名单条目未出现 {name}" for name in stale)
+    return _result(ok, evidence, details)
 
 
 def run_checks(root, metadata_json, allowed_edges):

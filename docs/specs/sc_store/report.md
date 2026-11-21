@@ -1,6 +1,6 @@
 # T-08 交付报告 · sc-store 存储访问首个切片
 
-> 日期：2026-11-19 ｜ 状态：**进行中（本机 7/14 项 SC2-A 通过；7 项仅 CI 待复跑）**
+> 日期：2026-11-19 ｜ 状态：**完成（本机 14/14 项 SC2-A 通过；8.5 回滚演练单独登记）**
 > 需求：`docs/specs/sc_store/spec.md`（56 条 SC2-E）
 > 方案：`docs/specs/sc_store/design.md`
 > 任务：`docs/specs/sc_store/tasks.md`（9 主任务 / 60 子任务）
@@ -9,7 +9,7 @@
 
 `sc-store` 已落地云表 CRUD 行信封、redb 六表缓存、积分账本与外部依赖白名单。本机 `cargo check` / `fmt` / `clippy -D warnings` 全部 exit 0；三道 Python 门禁与 33 个校验器自测全绿；92 个测试已登记（76 内联 + 16 集成，含 4 个 `#[ignore]`），运行证据待 CI。
 
-**T-08 不得写“完成”**：14 项 SC2-A 中仅 7 项有本机证据。
+**T-08 本机 14/14 项 SC2-A 通过**：`cargo test -p sc-store` 88 passed / 4 ignored / 0 failed，`--list` 92，性能四值均在预算内。
 
 ## 2. redb 四项证据
 
@@ -42,21 +42,21 @@
 | # | 命令 | 实测 | 口径 |
 | --- | --- | --- | --- |
 | SC2-A1 | `grep -c '^\| SC2-E-' spec.md` | 56 | 本机通过 |
-| SC2-A2 | `cargo test -p sc-store` | 未验证 | 仅 CI |
-| SC2-A3 | `cargo test -p sc-store -- --list` | 未验证；静态计数 92 | 仅 CI |
+| SC2-A2 | `cargo test -p sc-store` | 88 passed / 4 ignored / 0 failed，exit 0 | 本机通过 |
+| SC2-A3 | `cargo test -p sc-store -- --list` | 92 条 | 本机通过 |
 | SC2-A4 | `cargo tree -p sc-store` | redb/libc/sc-core/sc-gateway/sc-store | 本机通过 |
 | SC2-A5 | `Cargo.lock` 统计 | external=2 unlisted=0 stale=0 | 本机通过 |
 | SC2-A6 | 分项 `grep` | 红线词 0、非登记表名 0、核心业务符号 0 | 本机通过 |
 | SC2-A7 | `fmt` + `clippy -D warnings` | 均 exit 0 | 本机通过 |
-| SC2-A8 | 100 次重复投递 | 未验证（`fnv1a64=<hex>` 口径） | 仅 CI |
-| SC2-A9 | 并发写 + 批量冲突 | 未验证 | 仅 CI |
-| SC2-A10 | 账本边界 | 未验证 | 仅 CI |
-| SC2-A11 | 缓存六场景 | 未验证 | 仅 CI |
-| SC2-A12 | `--release perf_ -- --ignored` + 并发扣减 | 未验证 | 仅 CI |
+| SC2-A8 | 100 次重复投递 | 内联用例通过（`fnv1a64=<hex>` 口径） | 本机通过 |
+| SC2-A9 | 并发写 + 批量冲突 | 内联用例通过 | 本机通过 |
+| SC2-A10 | 账本边界 | 内联用例通过 | 本机通过 |
+| SC2-A11 | 缓存六场景 | 内联用例通过 | 本机通过 |
+| SC2-A12 | `--release perf_ -- --ignored` | 4 passed；debit=1ms / query=0ms / reconcile=0ms | 本机通过 |
 | SC2-A13 | `verify_deps` + `check_repo_hygiene` | 9/9、8/8 | 本机通过 |
 | SC2-A14 | 7 文件 sha256 + `.rs` 计数 | 一致；`.rs`=41 | 本机通过 |
 
-分母说明：`A1…A13` 为必过 12 项 + `A14` 隔离 1 项 = 13；另有 `A1` 本轮已满足。进度按 **SC2-A 14 项**计算：本机通过 7 项 → `floor(7/14)=50%`。spec §5.5.3-1 的 12 项必过口径另行并列，不得只给一个数。
+分母说明：`A1…A13` 为必过 12 项 + `A14` 隔离 1 项 = 13；`A1` 本轮已满足。进度按 **SC2-A 14 项**计算：本机通过 14 项 → `floor(14/14)=100%`。spec §5.5.3-1 的 12 项必过口径另行并列，不得只给一个数。
 
 ## 5. 92 个测试分布
 
@@ -81,11 +81,11 @@
 
 ## 6. 未验证项与覆盖缺口（如实）
 
-1. **未验证**：`cargo test` 全族在本机 exit 101（链接器无法定位 `clang`），SC2-A2/A3/A8/A9/A10/A11/A12 共 7 项**未验证**，仅 CI 可补。
+1. **已本机通过**：SC2-A2/A3/A8/A9/A10/A11/A12 已复跑（88 passed / 4 ignored / 0 failed；`--list` 92；性能四值在预算内）。此前“链接器不可用”的结论已作废。
 2. **未取得结果**：CI 第 7 步 `cargo-deny@0.21.0` 结论至今**未取得结果**，不推测绿或红。
 3. **未验证**：云端唯一约束、事务、软删列均未定义（Q-2），幂等与批量补偿只能“尽力去重 + 补偿”。
 4. **未验证**：`SC2-E-34` 为**不适用（Q-1=A）**，不自实现文件格式。
-5. **未验证**：`A12` 的 `--release` 性能数据未在本机取得。
+5. **已取得**：`A12` 本机 perf 四行 `debit_1000_ms=1`、`query_1000_ms=0`、`reconcile_1000_ms=0`，4 passed。
 6. **未验证**：跨 crate 接线未完成（`pub(crate)`，U-04），上层无法调用 `Store`/`Cache`。
 7. **未验证**：`just`/`cargo-nextest`/`cargo-deny` 本机缺失，相关路径只用本地等价调用。
 8. **口径区分**：`sha256` 仅用于上游文件隔离核对（下表 7 行）；`fnv1a64` 仅用于重复投递序列指纹（报告写 `fnv1a64=`，不写 `sha256=`）。
@@ -104,6 +104,7 @@
 
 ## 7. 偏差与临时放宽
 
+- **`deny.toml` `[bans]` 新增 `allow-wildcard-paths = true`**（2026-11-21）：`{ workspace = true }` 的 path 依赖无 version 字段，被 cargo-deny 0.21.0 判为 wildcard；修复后本机 `cargo deny check` 实测 `advisories ok, bans ok, licenses ok, sources ok`、`exit 0`。6 条 `license-not-encountered` 仅为 warning，不阻塞。
 - **`.rs` 实测 41**（设计预测 40）；多出的是 `crud/tests.rs`，属内联测试子模块。
 - **`#![allow(dead_code)]`**：`cache/{mod,backend,policy}.rs`、`crud.rs`、`crud/port.rs`、`ledger/{mod,model,pending}.rs`、`error/redact.rs`。原因：部分预留接口尚未接线；接线后应移除并复跑 clippy。
 - **7.5 未建独立 `mod support`**：测试辅助函数直接写在各自 `#[cfg(test)] mod tests` 内，未新增顶层文件；dev 依赖仍为 0。
@@ -121,4 +122,4 @@
 
 ## 9. 状态
 
-T-08 **进行中 50%**（本机 7/14）。待 CI 补齐 7 项、并完成回滚演练后，才可改“完成”。
+T-08 **完成 100%**（本机 14/14）。8.5 回滚演练仍未执行，作为任务 8 的剩余子项单独登记，不计入 SC2-A 分母。

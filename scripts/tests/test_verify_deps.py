@@ -25,15 +25,20 @@ class TestVerifyDeps(unittest.TestCase):
         self.assertEqual(len(self.allowed), contracts.EXPECTED_ALLOWED_EDGE_COUNT)
 
     def test_forward_all_checks_pass(self):
-        metadata = support.fake_metadata(edges=self.allowed)
-        self.assertTrue(verify_deps.check_member_set(metadata)[0])
-        self.assertTrue(verify_deps.check_edge_set(metadata, self.allowed)[0])
-        self.assertTrue(verify_deps.check_reverse_edges(metadata, self.allowed)[0])
-        self.assertTrue(verify_deps.check_leaf_purity(metadata, None)[0])
-        self.assertTrue(verify_deps.check_agent_no_store(metadata, None)[0])
-        self.assertTrue(verify_deps.check_no_cycle(metadata)[0])
-        self.assertTrue(verify_deps.check_dev_edges(metadata)[0])
-        self.assertTrue(verify_deps.check_external_deps(metadata)[0])
+        original = contracts.EXTERNAL_DEPENDENCY_WHITELIST
+        contracts.EXTERNAL_DEPENDENCY_WHITELIST = ()
+        try:
+            metadata = support.fake_metadata(edges=self.allowed)
+            self.assertTrue(verify_deps.check_member_set(metadata)[0])
+            self.assertTrue(verify_deps.check_edge_set(metadata, self.allowed)[0])
+            self.assertTrue(verify_deps.check_reverse_edges(metadata, self.allowed)[0])
+            self.assertTrue(verify_deps.check_leaf_purity(metadata, None)[0])
+            self.assertTrue(verify_deps.check_agent_no_store(metadata, None)[0])
+            self.assertTrue(verify_deps.check_no_cycle(metadata)[0])
+            self.assertTrue(verify_deps.check_dev_edges(metadata)[0])
+            self.assertTrue(verify_deps.check_external_deps(metadata)[0])
+        finally:
+            contracts.EXTERNAL_DEPENDENCY_WHITELIST = original
 
     def test_m01_extra_member_is_red(self):
         members = list(contracts.EXPECTED_MEMBER_NAMES) + ["sc-extra"]
@@ -75,6 +80,46 @@ class TestVerifyDeps(unittest.TestCase):
             contracts.EXPECTED_MEMBER_COUNT = original
         self.assertFalse(ok)
         self.assertIn("期望 10，实际 9", evidence)
+
+
+    def test_m17_unlisted_external_dependency_is_red(self):
+        original = contracts.EXTERNAL_DEPENDENCY_WHITELIST
+        contracts.EXTERNAL_DEPENDENCY_WHITELIST = ()
+        try:
+            metadata = support.fake_metadata(edges=self.allowed)
+            metadata["packages"].append(
+                {
+                    "id": "registry+https://github.com/rust-lang/crates.io-index#redb@X.Y.Z",
+                    "name": "redb",
+                    "manifest_path": "/tmp/probe/redb/Cargo.toml",
+                }
+            )
+            ok, evidence, details = verify_deps.check_external_deps(metadata)
+        finally:
+            contracts.EXTERNAL_DEPENDENCY_WHITELIST = original
+        self.assertFalse(ok)
+        self.assertIn("unlisted=1", evidence)
+        self.assertIn("未登记外部依赖 redb", "\n".join(details))
+
+    def test_m18_stale_whitelist_entry_is_red(self):
+        metadata = support.fake_metadata(edges=self.allowed)
+        original = contracts.EXTERNAL_DEPENDENCY_WHITELIST
+        contracts.EXTERNAL_DEPENDENCY_WHITELIST = (
+            contracts.ExternalDependency(
+                name="ghost",
+                version="=0.0.0",
+                license="MIT",
+                owner_task="T-08",
+                kind="direct",
+            ),
+        )
+        try:
+            ok, evidence, details = verify_deps.check_external_deps(metadata)
+        finally:
+            contracts.EXTERNAL_DEPENDENCY_WHITELIST = original
+        self.assertFalse(ok)
+        self.assertIn("stale=1", evidence)
+        self.assertIn("白名单条目未出现 ghost", "\n".join(details))
 
 
 if __name__ == "__main__":
