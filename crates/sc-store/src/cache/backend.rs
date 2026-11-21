@@ -1,3 +1,4 @@
+#![allow(clippy::result_large_err)]
 #![allow(dead_code)]
 //! redb 后端：全 crate 唯一 `use redb` 的模块与六张表定义。
 //!

@@ -13,7 +13,7 @@
 
 ## 2. redb 四项证据
 
-- `redb=2.6.4`（`5.0.0` 需 rustc 1.90，被 MSRV 1.85 排除）
+- `redb=2.6.4`（`5.0.0` 需 rustc 1.90，被 MSRV 1.89 排除）
 - `transitive=1`（仅 `libc`）
 - `external=2`（`redb` + `libc`）
 - `license=MIT OR Apache-2.0`（两者均落在 `deny.toml` 的 allow 列表）

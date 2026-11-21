@@ -88,10 +88,10 @@ impl ParseOptions {
         if self.store_raw {
             return Err("store_raw");
         }
-        if let Some(year) = self.reference_year {
-            if !(1970..=9999).contains(&year) {
-                return Err("reference_year");
-            }
+        if let Some(year) = self.reference_year
+            && !(1970..=9999).contains(&year)
+        {
+            return Err("reference_year");
         }
         Ok(())
     }

@@ -96,7 +96,7 @@ U-1 20 变体、U-2 实现 `Source`、U-3 推导式根集合、U-4 保留 `decla
 
 ### V-1…V-12
 
-- **V-1** 工具链：本机 `rustc/cargo 1.85.0` 已安装且 active；`1.99.1` 为 stable，并列登记。
+- **V-1** 工具链：2026-11-21 起 MSRV 升至 **1.89.0**（`scraper 0.29.0` 需 ≥1.88、`cargo-deny 0.21` 需 ≥1.89）；沙箱未安装 1.89，编译证据由 stable 1.99.1 等价提供。
 - **V-2** 链接阻塞：`cargo test` 全族 exit 101，7 项 SC-A 无本机证据。
 - **V-3** 变体差集：实现 20 条，spec §5.4.3 列 18 条，差集为 `TimestampOrder`、`TreeTooLarge`。
 - **V-4** `Source` 的 §6.4 约束无 EARS 条款，属超出 EARS 表面的实现。

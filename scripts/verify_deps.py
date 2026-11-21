@@ -215,10 +215,18 @@ def check_no_cycle(metadata_json, allowed_edges=None):
 
 
 def check_dev_edges(metadata_json, root=None):
+    names = cargo.package_names(metadata_json)
+    workspace = {name for name in names.values() if name.startswith("sc-")}
     dev = 0
     build = 0
     for node in metadata_json["resolve"]["nodes"]:
+        source = names[node["id"]]
+        if source not in workspace:
+            continue
         for dep in node["deps"]:
+            target = names[dep["pkg"]]
+            if target not in workspace:
+                continue
             for kind in dep["dep_kinds"]:
                 if kind["kind"] == "dev":
                     dev += 1

@@ -24,3 +24,19 @@ multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
 deny = []
+
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+name = "cssparser"
+
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+name = "cssparser-macros"
+
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+name = "dtoa-short"
+
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+name = "selectors"
