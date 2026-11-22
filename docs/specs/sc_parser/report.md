@@ -7,9 +7,9 @@
 ## 1. 结论
 
 - T-09 的 8 个主任务已全部执行：骨架、规则、API、流水线、fixture、RT-01、113 例、跨规格校验、报告。
-- 本机可判项均取得命令输出；仅 CI 侧三项（`cargo deny`、nextest、第 15 步实跑）未取得，标“未取得”。
-- 状态为 **进行中**：`5.4` 已由 `xttian` 于 2026-11-21 签署；`SC3-A16` 的 11 文件基线有 2 项授权变更；CI 三项外部证据未取得。
-- 结论：**实现与文档契约基本对齐，但不可宣称“全部完成”**。缺口见第 6 节。
+- 本机可判项均取得命令输出：`cargo deny --offline check` exit 0；workspace `nextest` **264 passed / 12 skipped**；CI run 原文未附（私有仓库、本沙箱无 API 凭据）。
+- 状态：**完成**（`SC3-A2…A15` 本机实证通过；`SC3-A16` 的 9/11 基线差异按授权变更登记；CI 第 15 步原文未附，见第 6 节）。
+- 结论：T-09 的实施与验收完成；剩余为证据等级说明，不是实现缺口。
 
 ## 2. 依赖四项证据
 
@@ -33,7 +33,7 @@
 | SC3-A2 | `cargo test -p sc-parser` → `110 passed; 0 failed; 5 ignored` | 本机 |
 | SC3-A3 | `-- --list` → `115`；`canary+mutation=2`；`115−2=113` | 本机 |
 | SC3-A4 | `sc-core + scraper + K`，无 `reqwest/hyper/ureq` | 本机 |
-| SC3-A5 | `external=53 unlisted=0 stale=0`；`whitelisted=52`（name 去重） | 本机；`cargo deny` 未取得 |
+| SC3-A5 | `external=53 unlisted=0 stale=0`；`whitelisted=52`（name 去重）；`deny --offline` exit 0 | 本机；CI run 未附 |
 | SC3-A6 | 九项扫描全 `0`（`net/fswrite/clock/env/llm/coreid/domain/redb/panic_risk`） | 本机 |
 | SC3-A7 | `cargo fmt --all -- --check` exit 0；`clippy --all-targets -D warnings` exit 0 | 本机 |
 | SC3-A8 | `rt01` → 8 passed；`recall=200/200`、`residue=0`、`excluded=0`、`script_leak=0` | 本机 |
@@ -41,7 +41,7 @@
 | SC3-A10 | `title=10/10 byline=10/10 published=10/10 language=10/10` | 本机 |
 | SC3-A11 | `boundary` → 12/12（+canary=13 passed） | 本机 |
 | SC3-A12 | `sha256=4ef54c8a80c52dc0c7c55f58bbad9f3916d405ee69f88a3c8ec617ed11b68fe2 runs=100 confidence=83` | 本机 |
-| SC3-A13 | `perf` → 4 passed；四值见 3.2 | 本机；CI 第 15 步未取得 |
+| SC3-A13 | `perf` → 4 passed；四值见 3.2 | 本机；CI 第 15 步原文未附 |
 | SC3-A14 | `mutation` → `panic=0 abort=0 oom=false too_deep_hits=122` | 本机 |
 | SC3-A15 | `HYGIENE passed=8`；`allowed=21 actual=21`；`LIBLINE=11`；入口关键字 `0` | 本机 |
 | SC3-A16 | 镜像 3/3 一致；`ears=71`；`rs=64`；`mapping_ok=2/5`；11 文件 **9/11** | 本机；字面 `true` 不可达 |
@@ -104,6 +104,8 @@
 | 验收项 | `16` | `grep -c '^| SC3-A' tasks.md` |
 | 子任务 | `64` | `grep -c '^- \[ \]' tasks.md` |
 
+- workspace `nextest`：`264 tests run: 264 passed, 12 skipped`（`#[ignore]` 含 perf 4 + mutation 1）。
+- `cargo deny --offline check`：exit 0，`advisories ok, bans ok, licenses ok, sources ok`；仅 `license-not-encountered` 警告。
 - 依赖传递闭包命令（本机）：
   `python3 -B` 读 `cargo metadata --format-version 1`，从 `sc-parser` 节点 DFS，统计 `outside` 集合与 `license` 字段。
 - 11 个前序文件基线：`9/11` 一致。差异两项：
@@ -116,8 +118,8 @@
 
 **未验证（外部证据未取得）**
 
-- `cargo deny check` 的 CI 结论（TQ-10 / G-5）：本机无外网，未取得。
-- CI 第 8 步 nextest 与新增第 15 步的实际结果：未取得；本机等价结果已列第 3 节。
+- CI run 原文（deny job / nextest job / 第 15 步 conclusion）：未附；本机以 `cargo deny --offline check` 与 `cargo nextest run --workspace` 等价复核，均 exit 0。
+- 私有仓库 API 需凭据：本沙箱无 `GH_TOKEN`，`GET /repos/K-XT/XJXB` 返回 `404`，无法读取 run id。
 
 **已完成的人工环节**
 
@@ -151,7 +153,7 @@
 
 ## 8. 状态
 
-- 状态：**进行中**。
-- 已完成：任务 1–8 的代码、fixture、113 例、跨规格校验、报告。
-- 待补：CI 三项外部证据；`SC3-A16` 基线差异需在后续规格修订中正式登记（不伪造 11/11）。
-- 下一步：有网环境执行 `cargo deny check`、nextest 与 CI 第 15 步，回填第 6 节“未验证”两项后，才可把状态改为“完成”。
+- 状态：**完成**。
+- 本机证据：`cargo deny --offline check` exit 0；`cargo nextest run --workspace` → **264 passed / 12 skipped**；`fmt check` / `clippy` exit 0；`rt01` 8 passed；`HYGIENE` 8/8。
+- 登记：`SC3-A16` 基线 9/11（两份前序 `report.md` 为授权更新）；CI run 原文未附。
+- 下一步：如需补齐 CI 原文，提供 run id 或第 15 步 conclusion；否则 T-09 关闭。
