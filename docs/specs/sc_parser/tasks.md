@@ -1,12 +1,15 @@
 # 编码任务清单 · sc-parser 网页正文抽取首个切片（T-09）
 
-> 版本 **v1.0** ｜ 日期 **2026-11-19** ｜ 状态：**待用户确认** ｜ 任务 **8 个主任务 / 64 个子任务**
+> 版本 **v1.2** ｜ 日期 **2026-11-21**（v1.0：2026-11-19；v1.1：同日首轮回写；v1.1.1：同日执行口径回写）｜ 状态：**已按用户裁决落定（2026-11-21：TQ-11…TQ-15 = A、TQ-2 = B、O-1 = B；未改任何 `.rs`、未移动/删除任何 fixture、未执行 cargo/测试）** ｜ 任务 **8 个主任务 / 64 个子任务**（另有**非任务编号**小节 **4A**，不计入主任务/子任务口径）
+> v1.2 修订范围（2026-11-21）：按用户裁决落定 **O-1 = B（fixture 落仓库根 `fixtures/web/`）**、**TQ-2 = B（字节夹具用 `.bin/.txt`）**、**TQ-11…TQ-15 = A**；同步 `design.md` 对应回写注记，并把 5.1/5.2/5.3/5.4/5.5/5.6/6.2/8.4 的路径与验收文字改到裁决口径。**不新增/删除任何登记用例，`113` 例 / `71` 条 EARS / `16` 项验收 / `24` 个 `.rs`（`src=16 + tests=8`）口径全部不变**。
+> v1.1.1 修订范围（历史）：仅解决**执行口径冲突**（TQ-12↔5.5、TQ-11/13/14/15 执行期默认分支、`expected_block_sha256` 空串阶段、5.3 后缀固定、5.1 进度清单），并登记 5.1 进度核对中发现的 **O-1 路径口径**；每条新增注记尾部均标"对 113 例口径影响 = 0"。
 > 上游需求：`docs/specs/sc_parser/spec.md`（`wc -l` **1044** / 文本行 **1045**（末行无换行）/ **94,463 B** / sha256 `55171745ba9e6c225edfeab9190dd96d6292c20712d6d73a56fcd1284a9ae17c`；`SC3-E-01…71` / `SC3-A1…A16` / `Q-1…Q-13` / `C-1…C-12` / `G-1…G-8`）
-> 上游方案：`docs/specs/sc_parser/design.md`（`wc -l` **2074** / 文本行 **2075** / **144,741 B** / sha256 `24f41984205ebce51ca78b36aaa21651cde7404b51b4836dc55c091a85120f1e`）
+> 上游方案：`docs/specs/sc_parser/design.md`（**v1.2 裁决回写后**：`wc -l` **2112** / 文本行 **2113** / **152,695 B** / sha256 `c036114ca6a87d9141e1daefb2cfa0ff6452472cbf492eed4882ebcafc2cdc2e`；v1.1 基线 `6b93835e…`（2110 行 / 151,524 B），v1.0 基线 2074 行 / 144,741 B / `24f41984…`；v1.2 只改 TQ-11…TQ-15 与 O-1/TQ-2 直接相关小节，**0 删除登记用例**）
 > 上游基线（本轮**只读**）：`docs/specs/workspace_skeleton/{spec,design,tasks}.md` · `docs/specs/sc_core_domain/{spec,design,tasks,report}.md` · `docs/specs/sc_store/{spec,design,tasks,report}.md`
 > 用户裁决：**Q-1 = A（引入 `scraper`，版本/K/许可证/MSRV 未实测，任务 1 第一步实测钉住）**；**U-01（不改 `sc-core`，`SC3-A16` 映射只覆盖 2 字段，缺口登记）**；**U-02（新增 L6 测试夹具层，`fixtures/**` 允许 `.html/.json/.md`）**；**U-03（性能 50 ms 目标 / 200 ms 门限，超 50 记黄、超 200 判红）**；**Q-2/Q-3/Q-4/Q-5/Q-6/Q-13 按 `spec.md` 默认口径**（其中 Q-13 的"单页 ≤50 ms"按 U-03 落为**目标值**，不改为门限）。
 > 编号规则：主任务递增（1→8），子任务 `主.子`，**只有两层**；一个子任务只改一处关注点，可单独验收、可单独回滚。
 > 本清单**不新增、不改写**任何 `SC3-E-*`、`SC3-A*`、`Q-*`、`C-*`、`G-*`、`U-*`、`D-*`，也不改 T-06/T-07/T-08 的任何条款与文件。
+> **v1.1 增补**：`4A` 是**实现偏差登记小节**，不是主任务编号，不参与"8 主任务 / 64 子任务"计数；本节全部新增条目均标注 **"对 113 例口径影响 = 0"**（不增删登记用例、不改 71 条 EARS、不改 16 项验收）。
 
 ---
 
@@ -32,6 +35,16 @@
 | G-14 | `cargo add scraper --dry-run -p sc-parser` | `Couldn't resolve host name (index.crates.io)`；`download of config.json failed` | **101** |
 | G-15 | `grep -cE '^\| SC3-E-' docs/specs/sc_parser/spec.md` | `71` | 0 |
 | G-16 | `cmp` 两侧镜像 | `docs/specs/sc_parser/{spec,design}.md` 与 `.codeartsdoer/` 逐字节一致（同 sha256） | 0 |
+| G-17 | `wc -l crates/sc-parser/src/{api,pipeline}.rs crates/sc-parser/src/internal/{dom,strip}.rs` | `502` / `483` / `425` / `420`（对应上限 340/220/320/380） | 0 |
+| G-18 | `find crates/sc-parser/src -name '*.rs' \| wc -l`；`find crates/sc-parser/tests -name '*.rs' \| wc -l` | `16` / `8` → **24 文件口径成立**（未新增第 25 个文件） | 0 |
+| G-19 | `grep -rn '#\[test\]' crates/sc-parser/src \| wc -l` | `86`（api 4 + decode 16 + precheck 3 + dom 4 + candidate 6 + strip 18 + signature 3 + blocks 13 + metadata 12 + confidence 4 + stats 3） | 0 |
+| G-20 | `cargo test -p sc-parser --lib`（**用户本机实测报告，未附原始输出；本轮未复跑**） | `86 passed; 0 failed` | 0 |
+| G-21 | `cargo test -p sc-parser --test boundary`（**用户本机实测报告，未附原始输出；本轮未复跑**） | `1 passed`（`test_canary_parse_minimal_html`） | 0 |
+| G-22 | `cargo check --workspace --all-targets`；`cargo clippy --workspace --all-targets -- -D warnings`（沙箱，**主线实测，本轮未复跑**） | 两条均 exit 0 | 0 |
+| G-23 | `grep -n 'LayoutTable' crates/sc-parser/src/api.rs`；`grep -rn 'Wordlist' crates/sc-parser/src \| wc -l` | `378`（1 处）/ `0` | 0 |
+| G-24 | `grep -n 'struct PartialStats' -A 8 crates/sc-parser/src/api.rs` | `input_bytes` / `node_count: Option<usize>` / `max_depth_seen: Option<u16>`（**3 字段，无 `confidence`**） | 0 |
+
+> **G-20/G-21/G-22 的证据等级**：G-20/G-21 为**用户本机实测报告**（未附原始输出），G-22 为**主线沙箱实测**；**本轮（v1.1 文档修订）未复跑**——本轮用户约束为"禁止执行会改动代码或产物的命令"。`G-17`–`G-19`、`G-23`、`G-24` 为本轮只读复测结果，可用命令原文重放。
 
 **由 G-09/G-10/G-11 得出的硬口径**（与 `spec.md` 附录 C-11 的"本机 `cargo test` exit 101"表述不同，必须并列）：
 
@@ -79,16 +92,16 @@ find crates -name '*.rs' | wc -l                      # → 41
 wc -l crates/sc-parser/src/lib.rs                      # → 3
 python3 -B -c 'import tomllib,pathlib;d=tomllib.loads(pathlib.Path("Cargo.lock").read_text());print(len(d["package"]))'  # → 11
 shasum -a 256 docs/specs/sc_parser/spec.md             # → 55171745…ae17c
-shasum -a 256 docs/specs/sc_parser/design.md           # → 24f41984…20f1e
+shasum -a 256 docs/specs/sc_parser/design.md           # → c036114c…dc2e（v1.2；v1.1 为 6b93835e…814）
 cmp docs/specs/sc_parser/spec.md .codeartsdoer/specs/sc_parser/spec.md   # → 无输出
 ```
 
-### 0.4 待确认项（执行期必须回填或裁决，不得静默）
+### 0.4 待确认项（TQ-2、TQ-11…TQ-15 与 O-1 已裁决；其余执行期必须回填，不得静默）
 
 | 编号 | 项 | 现状（证据） | 处理任务 |
 | --- | --- | --- | --- |
 | **TQ-1**（P0） | `scraper` 版本 / K / 许可证 / MSRV | **未实测**（G-14 无外网；`design.md` §2.4.3） | 1.1–1.4；失败走 1.5 |
-| **TQ-2**（P0） | **L6 允许后缀口径冲突**：用户裁决写 `.html/.json/.md`，而 `design.md` §2.7.1 的 `edge/` 需要 `.bin`（`gbk_page.bin`/`empty.bin`/`bom_only.bin`/`invalid_utf8.bin`）与 `.txt`（`whitespace.txt`），`spec.md` §5.7.2 又明确要求"GBK 用例以字节数组形式存放（`gbk_page.bin`）" | L6 按**用户口径**只登记 `.html/.json/.md`（2.7）；`.bin/.txt` 未裁决 → `layer_of` 返回 `None`（2.12 登记）。任务 5.3 **默认方案 A**：用 `.html` 后缀承载原始字节并登记"文件名偏差、字节语义不变"；**B**（扩 `.bin/.txt`）与 **C**（挂起 5 组）**必须由用户裁决**，实现者不得自行选 |
+| **TQ-2**（P0） | **L6 允许后缀口径冲突**：`design.md` §2.7.1 的 `edge/` 需要 `.bin`（`gbk_page.bin`/`empty.bin`/`bom_only.bin`/`invalid_utf8.bin`）与 `.txt`（`whitespace.txt`），`spec.md` §5.7.2 明确要求"GBK 用例以字节数组形式存放（`gbk_page.bin`）" | **已裁决 B（用户 2026-11-21 确认）**：采用白名单已支持的原始字节后缀——`empty.bin`/`bom_only.bin`/`gbk_page.bin`/`invalid_utf8.bin`/`whitespace.txt`，其余 7 组仍用 `.html`；`scripts/scverify/contracts.py:476` 已含 `.bin`/`.txt`，无需新增白名单条目。文件名语义 = **后缀承载字节类型**，非实现偏好（2.12、5.3）。**对 113 例口径影响 = 0** |
 | **TQ-3**（P1） | **`.rs` 计数**：`design.md` §2.1.3 写"新增 24 → 41→65"，但 `src/lib.rs` 已存在，实际新增为 15（src）+ 8（tests）= **23** → **64** | 2.1.3 的 24 个文件中 `lib.rs` 属"修改"而非"新增"（G-02/G-01） | 3.1–3.7、7.6 按 **64** 验收；`report.md` 并列"设计预测 65 / 实测 64"（8.1） |
 | **TQ-4**（P1） | **113 之外的两个用例**：`design.md` §2.9.2 登记 113（4 `#[ignore]`），但 §2.9.4/D-18 另有 canary、§2.10.1 另有 `mutation_` 用例，两者均不在 113 内 | §2.9.2 合计 113 不含 canary 与 mutation | 6.1 定义**三分法**：`design_registered=113` / `harness_canary=1` / `mutation_corpus=1`；`SC3-A3` 以 113 判定，另两名额必须列名 |
 | **TQ-5**（P1） | `SC3-A16` 的 `mapping_ok=true` **不可达** | `sc-core::Source` 实际字段无 `published_at`/`language`/`content_text`（`design.md` §2.3.3，F-14） | 4.8、7.6、8.2 写 `mapping_ok=2/5`；**不伪造 5/5** |
@@ -97,8 +110,17 @@ cmp docs/specs/sc_parser/spec.md .codeartsdoer/specs/sc_parser/spec.md   # → �
 | **TQ-8**（P2） | `ParseOptions.reference_year` 为 **新增可选字段**（U-04），`spec.md` §6.5 未登记 | `design.md` §2.5.1、U-04 | 3.3 落地；8.1 登记"新增可选字段，符合 `SC3-E-08`"；`SC3-E-20` 的越界表含 `reference_year` |
 | **TQ-9**（P2） | 运行时**不做 Unicode NFC**（U-06）；html5ever 对非法/未知实体的精确行为未实测（U-10） | `design.md` §2.7.4、§2.1.4.2 | 5.7 写 `nfc=not_applied`；4.1 的实体用例以实测输出为准，不预设 |
 | **TQ-10**（P3） | CI 第 7 步 `cargo-deny@0.21.0` 结果**未取得**；第 14 步 `[skipped][T-09]` marker 必须保留 | `spec.md` G-5、`design.md` U-11 | 2.4/7.7 记"未取得结果"；7.7 只改注释不改 marker |
+| **TQ-11**（P0，v1.1 新增） | **DV-1 行数超上限**：`api.rs` 502（限 340）、`pipeline.rs` 483（限 220）、`dom.rs` 425（限 320）、`strip.rs` 420（限 380）；但 24 文件口径成立、`src` 总量 3,717（限 4,100） | G-17/G-18；0.5 "超限应拆子模块"与"不得新增第 25 文件"互相牵制 | **已裁决 A（用户 2026-11-21 确认）**：上限放宽为 `api≤520` / `pipeline≤500` / `dom≤440` / `strip≤440`，并明确 **24 文件口径优先于单文件行数**（4A/DV-1、`design.md` §2.9.5）。**对 113 例口径影响 = 0** |
+| **TQ-12**（P0，v1.1 新增） | **DV-2 `StripReason` 实为 9 变体**（含 `LayoutTable`），缺 `Wordlist`；`design.md` §2.1.4.5 原写"8 变体、不允许第 9 个" | `api.rs:366-385`；阶段 2 复用 `Structural`（`strip.rs:158-179`） | **已裁决 A（用户 2026-11-21 确认）**：`design.md` §2.1.4.5 与 `D-09` 改为"**9 变体 = 8 个阶段语义 + `LayoutTable`（D-11）**；阶段 2 `wordlist` 复用 `structural`，不单列变体"（4A/DV-2、5.5）。**对 113 例口径影响 = 0** |
+| **TQ-13**（P0，v1.1 新增） | **DV-3 `PartialStats` 无 `confidence`**，`SC3-E-57`"阈值下保留 confidence 与 stats"不可达；G-12 仅 `detail=Some("confidence")` | `api.rs:243-250`、`pipeline.rs:142-145` | **已裁决 A（用户 2026-11-21 确认）**：`PartialStats` 改为"三计数 + 新增可选 `confidence: Option<u8>`"，向后兼容、**不提升 `CONTRACT_VERSION`**；实现待补（本轮不改代码），落点 `design.md` §2.2.2 E-3、§2.3.2 D-16。**对 113 例口径影响 = 0** |
+| **TQ-14**（P1，v1.1 新增） | **DV-4 统计口径**：`node_count` 只计元素、`max_depth_seen` 以 `html` 为 0；`design.md` §2.1.4.3 原要求"元素+文本、html 为 1" | `dom.rs:143-166`；`test_node_count_exact=6`、`test_max_depth_seen=4`（`dom.rs:394-405`） | **已裁决 A（用户 2026-11-21 确认）**：`design.md` §2.1.4.3 / §2.6.4 口径改为"`node_count` = 元素节点数、`max_depth_seen` 以 `html` 为 0"，原 v1.0 口径保留为历史说明（4A/DV-4）。**对 113 例口径影响 = 0（例数不变）** |
+| **TQ-15**（P1，v1.1 新增） | **DV-5 `class="header"` 任何位置不剥**；`design.md` §2.1.4.5 例外原只写"article/main 内不剥" | `strip.rs:158-179`；`test_wordlist_ad_not_in_header`（`strip.rs:302-304`） | **已裁决 A（用户 2026-11-21 确认）**：保留用例，`design.md` §2.1.4.5 阶段 2 例外改写为"`header` 作为 `class`/`id`/`role` 词在任何位置不剥；仅 `header` 标签在 `article`/`main` 外按结构性剥离"（4A/DV-5）。**对 113 例口径影响 = 0** |
 
-> **TQ-2 是任务 5 的唯一硬前置裁决项**：不追加裁决时，`fixtures/web/edge/*.bin|*.txt` 会使 `check_file_whitelist` 变红（`layer_of` → `None`），属"卫生规则变更"，**不得**由实现者自行扩白名单。
+> **TQ-2 与 O-1 均已裁决**：**TQ-2 = B**（采用白名单已支持的 `.bin/.txt` 原始字节后缀）、**O-1 = B**（fixture 落仓库根 `fixtures/web/`）。两条裁决共同使 `check_file_whitelist` 恢复为绿；路径与字节语义的落地细节见 5.3 与下表后的 **O-1**。
+
+> **执行口径（v1.2，2026-11-21｜TQ-11…TQ-15）**：**已裁决 A（用户 2026-11-21 确认）**——TQ-11 放宽行数上限、TQ-12 改 `design.md` 口径为 9 变体 + wordlist 复用 structural、TQ-13 `PartialStats` 增 `confidence: Option<u8>`、TQ-14 改 `design.md` 统计口径、TQ-15 保留用例并回写 `design.md` 例外。各条均保留"若否决则回改对应小节 + 受影响的 5.x 验收文字并重跑"的回滚说明；**不再保留任何暂定表述**。本条不新增任务编号、不增删用例，**对 113 例口径影响 = 0**。
+
+> **O-1（路径口径，v1.1.1 登记、v1.2 裁决）**：**已裁决 B（用户 2026-11-21 确认）——fixture 落仓库根 `fixtures/web/`**，与 `design.md` §2.7.1、L6 的 `path_prefixes=("fixtures/",)`（`scripts/scverify/contracts.py:472`）一致。已写的 6 个 HTML 当前仍在 **`crates/sc-parser/fixtures/web/`**（实测 `find crates/sc-parser/fixtures/web -maxdepth 1 -name '*.html' | wc -l` → `6`），**文档中不执行移动**；交付动作为：把 6 个 HTML 由 `crates/sc-parser/fixtures/web/` 移到 `fixtures/web/`，随后以 `find fixtures/web -maxdepth 1 -name '*.html' | wc -l` → `6` 与 `python3 -B scripts/check_repo_hygiene.py` → `passed=8 failed=0` 复核。根因与修正：测试读取改以**仓库根**为基准——`tests/support/fixture.rs` 的 `path()` = `env!("CARGO_MANIFEST_DIR")` 的**上两级**（`crates/sc-parser` → 仓库根）再拼 `fixtures`，即 `Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")`（见 5.1/5.5/6.2）；`check_file_whitelist` 的 `iter_files(root)` 仍用**仓库根相对路径**（`scripts/check_repo_hygiene.py:36-48`）。裁决前的实测证据保留：`layer_of('crates/sc-parser/fixtures/web/news_portal.html')` → `None`，`check_repo_hygiene.py` → `passed=7 failed=1`、`violations=6`。**对 113 例口径影响 = 0**（路径与用例数无关）。
 
 ### 0.5 任务总览
 
@@ -119,6 +141,8 @@ cmp docs/specs/sc_parser/spec.md .codeartsdoer/specs/sc_parser/spec.md   # → �
 **文件数核对（TQ-3）**：`src/**` 清单 16 个（含已存在的 `lib.rs`）→ **新增 15**；`tests/**` **新增 8**；合计新增 **23**，`.rs` 总数 **41 + 23 = 64**。`design.md` §2.1.3 的"24 新增 / 65"把 `lib.rs` 计为新增，属口径差异，**不得**为凑 65 而多建 1 个文件。
 
 **代码规模上限（`design.md` §2.1.3，评审红线，非规格条款）**：`lib.rs` ≤15（实际 11）；`api.rs` ≤340、`pipeline.rs` ≤220、`rules.rs` ≤420、`internal/mod.rs` ≤40、`decode.rs` ≤300、`precheck.rs` ≤160、`dom.rs` ≤320、`candidate.rs` ≤300、`strip.rs` ≤380、`signature.rs` ≤200、`blocks.rs` ≤440、`metadata.rs` ≤320、`confidence.rs` ≤180、`text.rs` ≤240、`stats.rs` ≤200；`tests/support/mod.rs` ≤80、`support/fixture.rs` ≤140、`support/json.rs` ≤220、`support/sha256.rs` ≤200、`rt01.rs` ≤300、`boundary.rs` ≤320、`determinism.rs` ≤160、`perf.rs` ≤120。`src` 总量 ≤4,100 行、`tests` ≤1,540 行。超限应拆子模块，**不得**把 `lib.rs` 写成 16 行。
+
+> **实测回写（v1.1）**：上述 24 个上限中有 **4 个已被实现突破**——`api.rs` 502 / `pipeline.rs` 483 / `dom.rs` 425 / `strip.rs` 420（G-17）；其余 20 个均在限内，`src` 总量 **3,717 ≤ 4,100**。因"拆子模块"会新增第 25 个文件、破坏 24 文件口径（G-18），该冲突登记为 **4A/DV-1 → TQ-11**，**已裁决 A**：四文件上限放宽为 `api≤520` / `pipeline≤500` / `dom≤440` / `strip≤440`，且 **24 文件口径优先于单文件行数**（见 `design.md` §2.9.5）。
 
 **总览-2 关键依赖链**
 
@@ -306,17 +330,18 @@ cmp docs/specs/sc_parser/spec.md .codeartsdoer/specs/sc_parser/spec.md   # → �
 - [ ] 在 `scripts/scverify/contracts.py` 的 `LANGUAGE_LAYER_RULES` **末尾**追加 L6
   - **目标**：让 `fixtures/**` 的 `.html/.json/.md` 获得合法层，且 L1–L5 **逐字段不变**。
   - **文件**：`scripts/scverify/contracts.py`。
-  - **落地形态**（与 `design.md` §2.10.2 一致，后缀按用户裁决收敛为 3 项）：
+  - **落地形态**（与 `design.md` §2.10.2 一致；**TQ-2 = B 已裁决**，后缀采用白名单已支持的 5 项）：
     ```python
     LayerRule(
         layer_id="L6",
         name="测试夹具",
         path_prefixes=("fixtures/",),
-        allowed_source_suffixes=(".html", ".json", ".md"),
+        allowed_source_suffixes=(".html", ".json", ".md", ".bin", ".txt"),
         allowed_manifest_basenames=(),
         owner_task="T-09",
     ),
     ```
+  - **实测回写（v1.1.1）**：`scripts/scverify/contracts.py:471-478` 的 L6 **实际已含 5 项后缀** `(".html", ".json", ".md", ".bin", ".txt")`，与 **TQ-2 = B** 的裁决口径一致（`git diff --stat scripts/scverify/contracts.py` → **无改动**，属已提交状态）。本轮**不改白名单**；5.3 直接采用 `.bin/.txt` 承载原始字节，详见 2.12。**对 113 例口径影响 = 0**。
   - **验收 `[本机]`**：`python3 -B -c` 打印 6 条与 L6 的四个字段，断言 `len(LANGUAGE_LAYER_RULES) == 6`；改前对 `LANGUAGE_LAYER_RULES[:5]` 的 `repr` 取 sha256，改后**同值**（证明 L1–L5 未动）；`HYGIENE` 仍 `passed=8 files=75 violations=0`（fixture 尚未建）。
   - **条款**：U-02；`design.md` §2.10.2 L6 补丁、`spec.md` C-2/G-10。
   - **边界**：**不得**把 `fixtures` 加入 `SCAN_EXCLUDED_DIRS`（会削弱内容扫描）；**不得**改 `check_file_whitelist` 的 `if rule.layer_id == "L5"` 特判。
@@ -363,14 +388,15 @@ cmp docs/specs/sc_parser/spec.md .codeartsdoer/specs/sc_parser/spec.md   # → �
   - **条款**：U-02、`SC3-A15`、`SC3-E-06`；`design.md` §2.10.2 "保留内容扫描面"。
   - **回滚**：删除 3 例（`UNIT` 回 `Ran 38`）。
 
-### 2.12 L6 后缀缺口登记与三方案（TQ-2，禁止静默扩权）
-- [ ] 把 `.bin/.txt` 未裁决状态写成可核对缺口，并固定任务 5.3 的默认分支
-  - **目标**：让"字节夹具怎么放"成为**已裁决或已登记**的选择，而不是实现者临时加后缀。
-  - **文件**：无（缺口进 8.4，输入给 5.3）。
-  - **验收 `[本机]`**：`layer_of("fixtures/web/edge/gbk_page.bin")` → `None`；`layer_of("fixtures/web/edge/whitespace.txt")` → `None`；`grep -c '".bin"\|".txt"' scripts/scverify/contracts.py` → **0**。
-  - **验收 `[手工]`**：报告缺口表含"L6 仅 `.html/.json/.md`；`edge/` 的 5 个字节夹具按**方案 A**（`.html` 承载原始字节）落地，文件名与 `design.md` §2.7.1 不一致已登记；方案 B/C 未采纳"；**不得**写"已支持 bytes fixture"或"已支持 `.bin`"。
-  - **边界**：方案 B（L6 追加 `.bin/.txt`）属**白名单数据变更**，须用户确认后由 2.7 重跑"L1–L5 不变"断言；方案 C（挂起）会使 `SC3-A11` 只能取证 7/12。两者都不得由实现者静默选择。
-  - **条款**：`spec.md` §5.7.2、U-02、TQ-2；`design.md` §2.7.1。
+### 2.12 L6 后缀口径落定与复核（TQ-2 = B，禁止静默扩权）
+- [ ] 复核 L6 已支持 `.bin/.txt`，并确认任务 5.3 采用原始字节后缀
+  - **目标**：让"字节夹具怎么放"成为**已裁决且可复核**的选择，而不是实现者临时加后缀。
+  - **文件**：无（复核结果进 8.4，输入给 5.3）。
+  - **已裁决口径（v1.2，TQ-2 = B）**：L6 的 `allowed_source_suffixes` **已含** `.bin`/`.txt`（`scripts/scverify/contracts.py:476`），故 `layer_of("fixtures/web/edge/gbk_page.bin")` → **`L6`**、`layer_of("fixtures/web/edge/whitespace.txt")` → **`L6`**；5.3 据此采用 5 个 `.bin/.txt` 字节夹具 + 7 个 `.html`。**文件名语义：后缀承载字节类型，不是实现偏好**。`.bin/.txt` 属既有提交（`git diff --stat scripts/scverify/contracts.py` 无改动），**本轮不新增白名单条目**。**对 113 例口径影响 = 0**。
+- **验收 `[本机]`**：`layer_of("fixtures/web/edge/gbk_page.bin")` → **`L6`**；`layer_of("fixtures/web/edge/whitespace.txt")` → **`L6`**；`grep -c '".bin"\|".txt"' scripts/scverify/contracts.py` → **1**（如实登记"已含"）。
+- **验收 `[手工]`**：报告缺口表含"L6 已允许 `.html/.json/.md/.bin/.txt`；`edge/` 的 5 个字节夹具按 **已裁决 B** 使用 `.bin/.txt` 原始字节后缀，与 `design.md` §2.7.1 一致"；**不得**写"已支持 bytes fixture"（后缀允许 ≠ 字节内容合法）。
+  - **边界**：若后续改为方案 C（挂起字节夹具），`SC3-A11` 只能取证 7/12；该分支已被裁决 B 排除，不得由实现者静默选择。
+  - **条款**：`spec.md` §5.7.2、U-02、TQ-2；`design.md` §2.7.1、§2.10.2。
   - **回滚**：无。
 
 ---
@@ -487,6 +513,8 @@ cmp docs/specs/sc_parser/spec.md .codeartsdoer/specs/sc_parser/spec.md   # → �
   - **验收 `[本机]`**：`grep -rn 'use scraper' crates/sc-parser/src` → **恰 1 行**、路径 `internal/dom.rs`；`grep -rn 'scraper::' crates/sc-parser/src` → 全部命中在 `dom.rs`；`grep -n 'scraper' crates/sc-parser/src/api.rs crates/sc-parser/src/rules.rs` → **0**；`grep -n 'pub type' crates/sc-parser/src/internal/dom.rs` → **0**；`cargo test -p sc-parser dom::` → **4 passed**（`test_node_count_exact`、`test_max_depth_seen`、`test_explicit_stack_no_recursion`、`test_selector_smoke`）。
   - **条款**：`SC3-E-04/09/10`；`design.md` §2.1.4.3、§2.4.1、§2.4.2、§2.4.5。
   - **边界**：选择器编译失败**跳过**（`if let Ok(sel) = Selector::parse(..)`），**不得** `unwrap`/`expect`；`test_selector_smoke` 放在 `dom.rs` 的 `#[cfg(test)]` 内（**不新建** `tests/selector_smoke.rs`，否则 24 文件口径变 25）。
+  - **缺陷修复记录（v1.1 实测回写，DV-8）**：原 `dom::collect` 用栈**正序**入栈，`pop` 后成**逆文档序**（`<p>1</p><p>2</p>` 输出 `2`、`1`）；已改为 `dom::build` 以 `children.iter().rev()` 入栈建立**先序索引**（`internal/dom.rs:243-249`），下游块/剥离记录/同构分组恢复文档序。`dom` 内联用例仍为 **4 个**（未新增第 5 个，`LIST` 口径保持 4）。**对 113 例口径影响 = 0**。
+  - **偏差**：`internal/dom.rs` 实测 425 行（限 320），见 4A/DV-1；统计口径（只计元素、`html` 为 0）见 4A/DV-4。
   - **回滚**：删实现体；若已删依赖（2.4 回滚），本文件必须同时回骨架（`cargo check` 才能绿）。
 
 ### 4.4 `internal/candidate.rs`：五特征评分与正文根选择（6 例）
@@ -558,7 +586,7 @@ cmp docs/specs/sc_parser/spec.md .codeartsdoer/specs/sc_parser/spec.md   # → �
   - **文件**：`crates/sc-parser/src/internal/stats.rs`（≤200 行）。
   - **验收 `[本机]`**：`cargo test -p sc-parser stats::` → **3 passed**（`test_stats_ten_fields`、`test_strip_cap_2000`、`test_warning_cap_200`）；`test_strip_cap_2000` 断言第 2001 条**不新增 `other`**，而是累加末条 `count` 且 `truncated=true`（D-09）；`test_warning_cap_200` 断言保留前 199 + 1 条 `other`。
   - **条款**：`SC3-E-42/61`；`design.md` §2.6.4、§2.1.4.5 剥离记录、D-09。
-  - **边界**：`stripped_char_count = Σ(char_count × count)`；`node_count` 含元素 + 文本（不含注释，但注释计入计数）；`max_depth_seen` 以 `html` 为 1。
+  - **边界**：`stripped_char_count = Σ(char_count × count)`；`node_count` = **元素节点数**；`max_depth_seen` 以 `html` 为 **0**（TQ-14 = A；与 4.3/4A.4 口径一致）。
   - **回滚**：删实现体。
 
 ### 4.12 `pipeline.rs`：闸门编排、失败汇聚与 canary 改造
@@ -569,7 +597,14 @@ cmp docs/specs/sc_parser/spec.md .codeartsdoer/specs/sc_parser/spec.md   # → �
   - **验收 `[手工]`**：8 组两两冲突输入按 `empty_input > too_large > invalid_encoding > not_html > too_deep > title_missing > no_content > extraction_below_threshold` 返回首个（在 6.2 的 `test_a11_*` 中留证）。
   - **条款**：`SC3-E-59/60/66`、`SC3-E-53`；`design.md` §2.1.4.1、§2.1.4.9、§2.6.3、D-18。
   - **边界**：`store_raw=true` 在 G-0 即 `invalid_option`；`parse` 与 `parse_observed(req, &NullObserver)` 必须同 `sha256`；**不** `catch_unwind`。
-  - **回滚**：删实现体回骨架；canary 改回 harness 版。
+  - **完成记录（v1.1 实测回写，2026-11-21）**：下列验收项**已满足**（命令可重放，见 G-17…G-22）：
+  1. **G-7 / G-8 / G-11 三闸门已接线**：`pipeline.rs:61-66` 的 `node_count`（`TooLarge`）与 `max_depth_seen`（`TooDeep`）、`pipeline.rs:139` 的 `output_chars`（`TooLarge`）；
+  2. **观察者六阶段事件齐全**：`Decode`（`pipeline.rs:51`）→ `Precheck`（`:56`）→ `Dom`（`:60`）→ `Candidate`（`:96`）→ `Strip`（`:107`）→ `Blocks`（`:130`）；
+  3. **canary 已替换**：`tests/boundary.rs:8` 的 `test_canary_parse_minimal_html`（主线实测 `1 passed`，G-21）；
+  4. **占位清空**：`grep -c 'TODO(T-09)' pipeline.rs` → `0`；`grep -nE 'todo!|unimplemented!|panic!|unwrap\(|expect\(' pipeline.rs \| wc -l` → `0`；`grep -c '^pub fn' pipeline.rs` → `2`。
+  **未新增登记用例**，**对 113 例口径影响 = 0**。
+- **仍未满足（如实登记）**：`pipeline.rs` 实测 **483 行**（限 220），见 4A/DV-1；`SC3-E-57` 的"保留 confidence"未落地，见 4A/DV-3。
+- **回滚**：删实现体回骨架；canary 改回 harness 版。
 
 ### 4.13 `api.rs` 补齐：`validate`、`Display`、`Error`、观察者
 - [ ] 实现 `ParseOptions::validate`（含 `reference_year`，TQ-8）、`FailureCode::as_str`/`Display`、`ParseFailure: Error`、`ParseObserver` 与 `NullObserver`
@@ -578,7 +613,111 @@ cmp docs/specs/sc_parser/spec.md .codeartsdoer/specs/sc_parser/spec.md   # → �
   - **验收 `[本机]`**：`cargo test -p sc-parser api::` → **4 passed**（3.3 已落，此处不得新增第 5 例）；`grep -nE 'impl std::fmt::Display for FailureCode|impl std::error::Error for ParseFailure' crates/sc-parser/src/api.rs` → **2 行**；`validate` 对 8 类越界各返回对应字段名（`min_confidence`/`max_nodes`/`link_density_threshold`/`store_raw`/`reference_year` …）。
   - **条款**：`SC3-E-05/07/20/58`；`design.md` §2.2.2 E-2/E-5/E-7、D-19、U-04。
   - **边界**：`InvalidOption` 单列（不计入 8 个解析码）；`validate` 返回 `&'static str`（≤32），不分配；观察者事件**不含**用户内容。
+  - **完成记录（v1.1 实测回写，2026-11-21）**：下列验收项**已满足**：
+    1. **`FailureCode::Display`**：`api.rs:345`（`impl std::fmt::Display for FailureCode`）；**`ParseFailure: Error`**：`api.rs:144`（`impl std::error::Error for ParseFailure {}`）——`grep -nE 'impl std::fmt::Display for FailureCode|impl std::error::Error for ParseFailure' crates/sc-parser/src/api.rs` → **2 行**；
+    2. **`truncate32` 单点截断**：`internal/text.rs:40` 定义 + `api.rs:151`（`ParseFailure::new` 内）调用；`pipeline.rs:466` 的 `fail()` 走 `ParseFailure::new`，故 `api`/`pipeline` 两条失败路径都经该截断点。`grep -rn 'truncate32' crates/sc-parser/src` → **2 行**（1 定义 + 1 调用）。**口径校正**：主线交付说明称"两处调用"，实测为"1 定义 + 1 调用（覆盖 2 条失败路径）"，以 `grep` 输出为准；
+    3. **`validate` 含 `reference_year`**：`api.rs:82-96` 的 8 类越界分支返回字段名（`reference_year` 在 `:91-95`）；`ParseObserver`/`ParseEvent` 已实现，事件字段不含用户内容。
+    **未新增登记用例**（`test_failure_codes_unique` 仍断言"解析码 8 + `InvalidOption` 单列"），**对 113 例口径影响 = 0**。
+  - **偏差**：`api.rs` 实测 **502 行**（限 340），见 4A/DV-1；`PartialStats` 仅 3 字段、无 `confidence`，见 4A/DV-3；`StripReason` 为 9 变体，见 4A/DV-2。
   - **回滚**：删实现体。
+
+---
+
+## 4A. 实现偏差与口径回写（DV-1…DV-8，**非任务编号**）
+
+**性质**：本节只登记"T-09 已落地形态与 `design.md` / 本清单口径的差异"，**不新增任务、不删除任何登记用例、不改任何 EARS 条款与验收项**。
+**时点**：2026-11-21。`DV-1…DV-8` 的实测证据见 0.1 的 G-17…G-24；其中 `cargo test`（G-20/G-21）为**用户本机实测报告（未附原始输出）**、`cargo check`/`cargo clippy`（G-22）为**主线沙箱实测**，本轮均未复跑；其余为本轮只读复测。
+**计数不变量**：71 条 `SC3-E-*`、16 项 `SC3-A*`、113 例登记、24 个 `.rs` 文件口径全部不变；本节每条尾部均标 **"对 113 例口径影响 = 0"**。
+**裁决映射**：DV-1→TQ-11、DV-2→TQ-12、DV-3→TQ-13、DV-4→TQ-14、DV-5→TQ-15；DV-6/DV-7/DV-8 为**登记即结**（DV-6 另转后续待办 TD-1…TD-4）。
+**执行口径（v1.2，2026-11-21）**：TQ-11…TQ-15 **已裁决 A（用户 2026-11-21 确认）**；`design.md` 对应回写注记已同步落定。若后续否决任一 A，须**回改本节对应条目 + 受影响的 5.x 验收文字，并重跑该条验收**（例：TQ-12 若改为 B，须把 5.5 的 reason 覆盖口径回改为 5 类并重跑 `rt01`）。本条不新增任务编号、不增删用例，**对 113 例口径影响 = 0**。
+
+### 4A.1 DV-1 四个文件行数超设计上限（→ TQ-11，**已裁决 A**）
+
+| 文件 | 实测行数 | 上限 | 超出 | 证据 |
+| --- | --- | --- | --- | --- |
+| `crates/sc-parser/src/api.rs` | **502** | 340 | **+162** | G-17 |
+| `crates/sc-parser/src/pipeline.rs` | **483** | 220 | **+263** | G-17 |
+| `crates/sc-parser/src/internal/dom.rs` | **425** | 320 | **+105** | G-17 |
+| `crates/sc-parser/src/internal/strip.rs` | **420** | 380 | **+40** | G-17 |
+
+- **未超限的 20 个文件**（同一 `wc -l` 实测）：`lib.rs` 11/15、`rules.rs` 235/420、`internal/mod.rs` 13/40、`blocks.rs` 327/440、`candidate.rs` 189/300、`confidence.rs` 91/180、`decode.rs` 285/300、`metadata.rs` 301/320、`precheck.rs` 70/160、`signature.rs` 130/200、`stats.rs` 169/200、`text.rs` 66/240；`tests/**` 8 个文件均未超限。
+- **总量**：`src` 合计 **3,717 行 ≤ 4,100**（上限未破）；`find` 计数 `src=16`、`tests=8` → **24 文件口径成立**（G-18），**未新增第 25 个文件**。
+- **冲突条款/口径**：0.5"超限应拆子模块"↔ 0.5"不得新增第 25 文件（否则破坏 24 文件口径）"；`design.md` §2.1.3 文件清单与行数上限。
+- **裁决结论**：**已裁决 A（用户 2026-11-21 确认）**：把 4 个上限改为"实测基线 + 约 5% 缓冲"——`api ≤520`、`pipeline ≤500`、`dom ≤440`、`strip ≤440`；同时写明"该上限是**评审红线、非规格条款**，且**24 文件口径优先于单文件行数**"（同步 `design.md` §2.9.5）。
+- **回滚说明（若否决 A）**：B（既有文件内压缩到原上限，不新增文件）需另开一轮代码修订；C（拆子模块）会新增第 25 个文件、破坏 24 文件口径。两者均不在本轮执行。
+- **本轮动作**：**不改 `.rs`**；只在本节与 0.5 登记。**对 113 例口径影响 = 0**（行数与用例数无关）。
+
+### 4A.2 DV-2 `StripReason` 9 变体且缺 `Wordlist`（→ TQ-12，**已裁决 A**）
+
+- **现象（实测）**：`api.rs:366-385` 共 **9 个变体**——`Structural`/`Ad`/`Comment`/`Login`/`Duplicate`/`LayoutTable`/`LinkDensity`/`AuthorBio`/`Hidden`（`grep -n 'LayoutTable' api.rs` → `378`）。**`Wordlist` 不存在**（`grep -rn 'Wordlist' src` → `0`，G-23）。
+- **阶段 2 的 `reason` 复用**：`strip.rs:158-179` 的 `wordlist()` 命中时返回 `Some(StripReason::Structural)`，即"区域词表剥离"在数据上并入 `structural`，未单列变体。
+- **冲突条款（裁决前原文）**：`design.md` §2.1.4.5 剥离记录表原写 `StripReason`（**8 变体**）、"不允许第 9 个值"；`spec.md` §5.3.1-13 与 `SC3-E-42` 的 `reason` 语义。
+- **裁决结论**：**已裁决 A（用户 2026-11-21 确认）**：`design.md` 口径改为"**9 变体 = 8 个阶段语义 + `LayoutTable`（布局表，D-11）**"，并显式写明"阶段 2 `wordlist` 复用 `structural`，不单列变体"；同步 §2.1.4.5 表格与 `D-09` 文字、§2.13.1 偏差行。
+- **回滚说明（若否决 A）**：B（改枚举——删 `LayoutTable`、加 `Wordlist`，并改 `strip.rs`/`pipeline.rs`/`stats.rs` 映射）属**代码变更**，本轮禁止，需另开一轮。
+- **对 113 例口径影响 = 0**：`test_wordlist_*` 四例断言的是"剥/不剥"与 `Some/None`，**不断言变体名**；`test_author_bio_stripped` 等亦不变。
+- **执行落地（v1.2）**：按已裁决 A，`tasks.md` **5.5 的 reason 覆盖口径**为 `structural`（含词表阶段）/`comment`/`ad`/`repeated` 各 ≥1，并显式写明"无 `Wordlist` 变体、词表命中返回 `Structural`"；若后续改为 **B（新增 `Wordlist` 变体）**，须回改 5.5 为 5 类并重跑 `rt01`。**对 113 例口径影响 = 0**。
+
+### 4A.3 DV-3 `PartialStats` 无 `confidence`，`SC3-E-57` 不可达（→ TQ-13，**已裁决 A**）
+
+- **现象（实测）**：`api.rs:243-250` 仅 `input_bytes`、`node_count: Option<usize>`、`max_depth_seen: Option<u16>` 三字段，**无 `confidence`**（G-24）；`pipeline.rs:142-145` 的 G-12 返回 `fail(FailureCode::ExtractionBelowThreshold, Some("confidence"))`，**只把 confidence 写进 `detail`**。
+- **冲突条款（裁决前原文）**：`design.md` §2.1.4.1 G-12"保留 `confidence` 与 `stats`"、§2.1.4.9 失败优先级行、§2.2.2 E-3 `ParseFailure.stats: Option<PartialStats>`、§2.3.2 D-16"只含三计数"；`spec.md` `SC3-E-57`。
+- **裁决结论**：**已裁决 A（用户 2026-11-21 确认）**：`PartialStats` 改为"三计数 + 新增可选 `confidence: Option<u8>`"，G-12 填 `Some(value)`；按 §2.2.1 版本策略"**新增可选字段不提升 `CONTRACT_VERSION`**"，既有字段与 8 个解析码不变，属**向后兼容的 api 扩展**。落点 `design.md` §2.2.2 E-3、§2.3.2 D-16；需在 `report.md` 登记"api 新增可选字段"。**实现待补（本轮不改代码）**。
+- **回滚说明（若否决 A）**：B（不改类型，把 `SC3-E-57` 降级为"`detail` 记 confidence"，并在 `design.md` §2.13.1 追加偏差行）属**规格降级**，须用户明示同意。
+- **对 113 例口径影响 = 0**：`confidence::test_below_threshold` 只断言"码 + 阈值语义"，不新增用例；方案 A 也不新增用例。
+
+### 4A.4 DV-4 `node_count` / `max_depth_seen` 口径（→ TQ-14，**已裁决 A**）
+
+- **现象（实测）**：`dom.rs:149-161` 的 `walk_stats` 只 `filter_map(ElementRef::wrap)`（**只计元素节点**，不含文本节点），根 `html` 深度为 **0**；`dom.rs:164-166` 的 `build` 同以 0 起；`Dom.node_count = nodes.len()` 也只含元素。
+- **已登记的 4 个用例断言**（`dom.rs:394-405`）：`test_node_count_exact` → **6**（`html/head/body/div/p/span`）；`test_max_depth_seen` → **4**（`html` 0 → `span` 4）。另两例（`test_explicit_stack_no_recursion`、`test_selector_smoke`）不受口径影响。
+- **冲突条款（裁决前原文）**：`design.md` §2.1.4.3 L3 与"`node_count` 定义"原写"元素 + 文本节点、**不含**注释但计入、`max_depth_seen` 以 `html` 为 1"；4.11 边界原亦写"`node_count` 含元素 + 文本、`max_depth_seen` 以 `html` 为 1"。
+- **裁决结论**：**已裁决 A（用户 2026-11-21 确认）**：`design.md` §2.1.4.3 / §2.6.4 口径改为"`node_count` = **元素节点数**、`max_depth_seen` 以 `html` 为 **0**"，原 v1.0 口径（元素 + 文本、`html`=1）保留为历史说明；理由为 `SC3-E-61` 只要求"可由输入复算"，元素口径与 L2 的 `<` 计数上界同构。4 个内联用例**一字不改**。
+- **回滚说明（若否决 A）**：B（改实现为元素 + 文本、`html`=1，并**同步改这 4 例断言值** `6 → >6`、`4 → 5`）需重跑 `--lib` 并更新 `report.md`；113 **例数不变**。
+- **对 113 例口径影响 = 0**（A/B 都不增删用例；B 只改断言值）。
+
+### 4A.5 DV-5 `class="header"` 任何位置不剥（→ TQ-15，**已裁决 A**）
+
+- **现象（实测）**：`strip.rs:158-179`——`header` 作为**词**在 `REGION_WORDS` 循环中被 `continue`（`:172`），**任何位置都不剥**；只有 `header` **标签**在 `article`/`main` **之外**才返回 `Structural`（`:162-167`）。
+- **登记用例**：`strip.rs:302-304` `test_wordlist_ad_not_in_header` 断言 `wordlist(div class="header") == None`。
+- **冲突条款**：`design.md` §2.1.4.5 阶段 2 例外只写"`header` 在 `article`/`main` **内部**不剥离（`SC3-E-39`）"，**隐含** article 外应剥；`spec.md` `SC3-E-32/33/39`。
+- **裁决结论**：**已裁决 A（用户 2026-11-21 确认）**：**保留用例口径**，`design.md` 阶段 2 例外改写为"`header` 作为 `class`/`id`/`role` **词**在任何位置都不剥（避免误剥页头导航与文章标题区）；仅 `header` **标签**在 `article`/`main` 外按结构性剥离"。这与 `SC3-E-39` 的"文章内保留"不冲突，并解释了"文章外也不剥"的整词豁免。
+- **回滚说明（若否决 A）**：B（改用例为"`body > div.header` 剥、`article > div.header` 不剥"并同步改 `design.md`）属**用例改写**（例数仍 18）。
+- **对 113 例口径影响 = 0**（A 不改用例；B 只改断言内容，例数仍 18）。
+
+### 4A.6 DV-6 四处尚未接线（**登记即结，转后续待办 TD-1…TD-4**）
+
+| # | 现象（实测） | 证据 | 条款 | 处置 |
+| --- | --- | --- | --- | --- |
+| 6-a | 脚注行内 `sup` → `[n]` **未接线**；`blocks.rs` 只处理 `footnote` 标签（`:161`），`grep -rn '"sup"\|<sup' crates/sc-parser/src` → **0** | `internal/blocks.rs:161-169` | `SC3-E-48` | → **TD-1** |
+| 6-b | **嵌套 `li` 父子文本重复计入块**：`li` 的 `text = plain_text(&input.text)`（子树全文），父 `li` 已包含子 `li` 文本 | `internal/blocks.rs:126-132` | `SC3-E-44/46` | → **TD-2** |
+| 6-c | 剥离记录 `char_count` 用**子树 `total`**（含空白与链接文本），非严格 `plain` | `internal/strip.rs:61`（`text_chars: node.total`）、`:80` | `SC3-E-42/61` | → **TD-3** |
+| 6-d | `author_bio` 剥离**前**未把文本回填 `byline`；元数据阶段只用 `[class~="bio"]` 信号（`bio:author`） | `internal/strip.rs:250-256`、`internal/metadata.rs:18/69` | `SC3-E-41` | → **TD-4** |
+
+- **本轮动作**：**不改代码**（用户约束：本轮只修订规格文档）；四项全部转为 4A.7 的后续待办，并标注条款号。
+- **对 113 例口径影响 = 0**：TD-1…TD-4 的落地方式统一为"**在既有用例内补断言**"，**不新增 `#[test]`**（详见 4A.7 最后一列）。
+
+### 4A.7 后续待办 TD-1…TD-4（**不计入 8 主任务 / 64 子任务**）
+
+| 编号 | 条款 | 待办内容 | 落地文件 | 验收（可复核） | 对 113 例口径影响 |
+| --- | --- | --- | --- | --- | --- |
+| **TD-1** | `SC3-E-48` | 行内 `sup` 渲染为 `[n]`，编号与脚注定义序一致（不重编号） | `internal/blocks.rs` | `<p>见<sup>1</sup></p>` → `见[1]`；`test_footnote_order` 仍 2 块、编号 `1,2` | 0（既有用例补断言） |
+| **TD-2** | `SC3-E-44/46` | 嵌套 `li` 只取**自身直属文本**，父块不重复包含子列表文本 | `internal/blocks.rs` | 两层 `li` 输入：父块 text 不含子块 text；`test_p_splits` 仍 2 块 | 0（既有用例补断言） |
+| **TD-3** | `SC3-E-42/61` | 剥离记录 `char_count` 改用 `plain`（去空白/去链接文本），`stripped_char_count` 仍按 `Σ(char_count × count)` 复算 | `internal/strip.rs`、`internal/pipeline.rs` | `stats::test_stats_ten_fields` 仍绿；`stripped_char_count` 与记录逐条复算相等 | 0（既有用例补断言） |
+| **TD-4** | `SC3-E-41` | `author_bio` 剥离**前**把其文本回填 `byline`（当 `byline` 为空时），再剥离 | `internal/pipeline.rs`、`internal/metadata.rs` | `metadata::test_author_bio_fills` 仍绿（`bio_author` 路径不变）；新增 bio 回填断言在既有用例内 | 0（既有用例补断言） |
+
+### 4A.8 DV-7 权重原值与 `design.md` 不一致（**已修正，非遗留偏差**）
+
+- **实测**（`rules.rs:97-128`）：
+  - `SCORE_WEIGHTS` = `text 3000 / link 2500 / punctuation 1500 / blocks 1000 / semantic 2000`（Σ=10000）；
+  - `CONFIDENCE_WEIGHTS` = `coverage 3000 / link 2000 / structure 2000 / clean 1500 / semantic 1500`（Σ=10000）；
+  - `SEMANTIC_WEIGHTS` = `article 10000 / main 9000 / section 6000 / div 4000 / td 2000` + `SEMANTIC_FALLBACK 1000`；
+  - `LOGIN_PHRASES` = **8 条**（`login` / `sign in` / `register` / `subscribe` / `paywall` / `登录后阅读` / `付费` / `订阅`）。
+- **结论**：与 `design.md` §2.1.4.4 评分表、§2.1.4.9 置信度表、§2.1.4.5 登录墙**逐值一致**；本轮已对齐，**登记为"已修正"，不是遗留偏差**。**对 113 例口径影响 = 0**（`test_score_weights_sum` 与 `test_weights_sum` 的断言值未变）。
+
+### 4A.9 DV-8 4.3 的逆文档序缺陷（**已修复，登记即结**）
+
+- **现象**：原 `dom::collect` 以栈**正序**入栈，`pop` 后为**逆文档序**，`<p>1</p><p>2</p>` 输出 `2`、`1`。
+- **修复**：`dom::build` 用 `children.iter().rev()` 入栈（`internal/dom.rs:243-249`），先序索引恢复；`dom` 内联用例仍 **4 个**（未新增第 5 个，`LIST` 的 `dom::` 计数保持 4）。
+- **对 113 例口径影响 = 0**（例数不变）。
 
 ---
 
@@ -586,66 +725,78 @@ cmp docs/specs/sc_parser/spec.md .codeartsdoer/specs/sc_parser/spec.md   # → �
 
 **目标**：建立 10 页合成 fixture + 10 份人工金标 + 12 组边界夹具，并让 `tests/rt01.rs` 的 8 个指标用例可判。
 **组内依赖**：5.1 → 5.2 → 5.3 → 5.4 → 5.5 → 5.6 → 5.7。**组外前置**：2.7（L6）、4.12（可解析）。
-**组级验收**：`cargo test -p sc-parser rt01` → **8 passed**；`recall ≥ 0.95`、逐页 `hits_i ≥ 17/20`、`residue_ratio ≤ 0.05`、`excluded_hits ≤ 10/50`、`script_leak=0`；`title/byline/language=10/10`、`published_at ≥ 8/10`；`REVIEW.md` 的 `fix` 计数 **0**。
+**组级验收（两阶段，v1.1.1 口径）**：**5.5 首跑**（`expected_block_sha256` 仍为空串）→ `cargo test -p sc-parser rt01` 为 **7 passed / 1 failed**，唯一失败例必须是 `test_block_sha256_10` 且失败信息含"待回填 expected_block_sha256"；**5.6 回填完成后** → **8 passed**。其余指标：`recall ≥ 0.95`、逐页 `hits_i ≥ 17/20`、`residue_ratio ≤ 0.05`、`excluded_hits ≤ 10/50`、`script_leak=0`；`title/byline/language=10/10`、`published_at ≥ 8/10`；`REVIEW.md` 的 `fix` 计数 **0**。**对 113 例口径影响 = 0**（`rt01` 的 8 例已计入 113，见 6.1 逐模块表；本条只改"何时算通过"的判定方式，不增删用例）。
 **诚实口径**：全部为**合成 fixture，非真实站点抓取**；报告必须写"结构等价样例"，**不得**声称"实测 10 个真实站点"（C-7/G-7）。
 
 ### 5.1 `fixtures/web/` 目录与 10 个页面
+
+- **当前进度（2026-11-21 只读实测：6/10，不得当作已完成）**：
+  - **已建 6 个**（当前仍在 `crates/sc-parser/fixtures/web/`，**按 O-1 = B 尚待移到仓库根**）：`news_portal.html`、`tech_blog.html`、`wechat_long.html`、`forum_qna.html`、`docs_site.html`、`wiki_entry.html`；证据：`find crates/sc-parser/fixtures/web -maxdepth 1 -name '*.html' | wc -l` → **6**。
+  - **迁移动作（交付动作，本文档不执行移动）**：把 6 个 HTML 由 `crates/sc-parser/fixtures/web/` 移到仓库根 `fixtures/web/`；复核命令：`find fixtures/web -maxdepth 1 -name '*.html' | wc -l` → **6**，`find crates/sc-parser/fixtures -type f | wc -l` → **0**。
+  - **待建 4 个**：`product_page.html`、`gov_notice.html`、`indie_blog.html`、`media_column.html`。
+  - **尚未建**：`expected/`（10 份金标）、`edge/`（12 组）、`expected/REVIEW.md`。
+  - **当前卫生态**：`python3 -B scripts/check_repo_hygiene.py` → **`passed=7 failed=1`、`files=104 violations=6`、`exit=2`**（6 条均为 `crates/sc-parser/fixtures/web/*.html :: L1 不允许 .html`，路径口径见 0.4 的 **O-1**）；迁移到仓库根后（未新增文件）预期 **`passed=8 failed=0`、`files=104 violations=0`**。**对 113 例口径影响 = 0**。
+
 - [ ] 建 10 个页面（`news_portal.html`、`tech_blog.html`、`wechat_long.html`、`forum_qna.html`、`docs_site.html`、`wiki_entry.html`、`product_page.html`、`gov_notice.html`、`indie_blog.html`、`media_column.html`）
   - **目标**：每页结构等价对应站点类型，含 `spec.md` §5.7.2 规定的噪声与作者/时间信号。
-  - **文件**：`fixtures/web/*.html`（10 个）+ `fixtures/web/{expected,edge}/` 目录。
-  - **验收 `[本机]`**：`find fixtures -type f | wc -l` → **10**（5.1 完成时；5.2–5.4 完成后全组为 **33**）；`python3 -B -c` 断言每页 `size ≤ 204800` 且 `bytes.decode("utf-8")` 成功；`grep -rnE 'api_key|apiKey|createWorkBuddyCloud|/\.cloud/llm/' fixtures` → **0**；`grep -rnE '/Users/|/home/' fixtures` → **0**；`find fixtures -name '*.js'` → **0**；`HYGIENE` → `passed=8`、`files=85 violations=0`（75 + 10 页；全组完成后 `files=108`）。
+  - **文件**：`fixtures/web/*.html`（10 个）+ `fixtures/web/{expected,edge}/` 目录（**仓库根**，与 `design.md` §2.7.1 一致；O-1 = B）。
+  - **验收 `[本机]`（完成态）**：`find fixtures/web -type f | wc -l` → **10**（5.1 完成时；5.2–5.4 完成后全组为 **33**）；`python3 -B -c` 断言每页 `size ≤ 204800` 且 `bytes.decode("utf-8")` 成功；`grep -rnE 'api_key|apiKey|createWorkBuddyCloud|/\.cloud/llm/' fixtures` → **0**；`grep -rnE '/Users/|/home/' fixtures` → **0**；`find fixtures -name '*.js'` → **0**；`HYGIENE` → `passed=8`、`violations=0`（**前提**：6 个 HTML 已按 O-1 = B 移到仓库根）。
+  - **路径基准（O-1 = B，强制）**：`tests/support/fixture.rs` 的 `path()` 以**仓库根**为基准——`Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")`（`CARGO_MANIFEST_DIR` 指向 `crates/sc-parser`，其**上两级**即仓库根）；**不得**再拼 `CARGO_MANIFEST_DIR/fixtures`，也不得使用绝对路径字面量。
   - **条款**：`SC3-E-66`、`SC3-A8`；`design.md` §2.7.1/§2.7.2、`spec.md` §5.7.2、C-7、Q-5。
   - **边界**：正文必须自写，**不得**复制受版权保护的正文；`must_include`/`must_exclude` 锚点必须页内唯一（5.2 核验）；不写独立 `.js`。
-  - **回滚**：`rm -rf fixtures/`（**先删 fixture 再删 L6**，见 8.4 回滚序）。
+  - **回滚**：删 `fixtures/`（**先删 fixture 再删 L6**，见 8.4 回滚序）。**本轮 v1.2 文档修订不执行回滚，不移动/不删除已写 fixture**。
 
 ### 5.2 10 份金标 JSON（人工，禁止由实现生成）
 - [ ] 建 `fixtures/web/expected/<name>.json`，每份含 `title`/`byline`/`published_at`/`language`/`must_include[20]`/`must_exclude[5]`/`expected_block_sha256`/`stripped_reasons_min`/`review`
   - **目标**：让 RT-01 的召回/残留有**人工核定**的对照物，而不是实现自证（`spec.md` §5.7.1 口径说明 2）。
-  - **文件**：`fixtures/web/expected/*.json`（10 份）。
+  - **文件**：`fixtures/web/expected/*.json`（10 份；仓库根，与 `design.md` §2.7.1 一致，O-1 = B）。
   - **验收 `[手工]`**：每份 `must_include` 恰 20 条、`must_exclude` 恰 5 条；`must_exclude` 的 5 条分别来自导航/页脚侧栏/评论/广告推荐/分享订阅（五类各 ≥1）；`must_include` 归一化后 ≥12 字符、`must_exclude` ≥8 字符。
-  - **验收 `[本机]`**：`python3 -B -c` 逐份断言 `len==20/5`，且在对应页面文本中 `text.count(anchor)==1`（唯一性）；`expected_block_sha256` 允许首版为空串（5.6 回填），其余字段不得为空。
+  - **验收 `[本机]`**：`python3 -B -c` 逐份断言 `len==20/5`，且在对应页面文本中 `text.count(anchor)==1`（唯一性）；`expected_block_sha256` **允许首版为空串**（5.6 回填），其余字段不得为空。**空串阶段的判定口径（v1.1.1 固定为方案一）**：`test_block_sha256_10` **必须显式失败**并打印"待回填 expected_block_sha256"，**不得**用 `return`/`#[ignore]`/`if 空串 { continue }` 伪装通过；因此 5.5 首跑为 **7 passed / 1 failed**，5.6 回填后才达 **8 passed**（与 5 章组级验收、5.6 验收文字一致）。**对 113 例口径影响 = 0**。
   - **条款**：`SC3-A8/A10`；`design.md` §2.7.3、D-17、`spec.md` §5.7.4。
   - **边界**：`title`/`byline` 由人工核对；`byline` 必须非空（10 页设计保证有作者信号，Q-4）；**不得**由被测实现填写 `must_include`/`must_exclude`。
-  - **回滚**：删 `expected/*.json`（RT-01 立即不成立）。
+  - **回滚**：删 `fixtures/web/expected/*.json`（RT-01 立即不成立；本轮不执行）。
 
-### 5.3 `fixtures/web/edge/` 12 组边界夹具（TQ-2）
-- [ ] 建 12 组边界输入；**默认采用 `.html` 后缀承载原始字节**，避免扩白名单
-  - **目标**：让 `SC3-A11` 的 12 组用例有文件型输入，且不触发 L6 未登记后缀。
-  - **文件**：`fixtures/web/edge/{empty,whitespace,bom_only,gbk_page,invalid_utf8,deep_10000,unclosed,entities,pre_block,footnotes,table_3x3,login_wall}.html`（12 个）。
-  - **验收 `[本机]`**：`empty.html` 0 字节；`bom_only.html` 前 3 字节 `EF BB BF`；`gbk_page.html` 不是合法 UTF-8（`bytes.decode("utf-8")` 抛异常）；`invalid_utf8.html` 含孤立续字节；`deep_10000.html` 含 10,000 层 `div`；`layer_of("fixtures/web/edge/gbk_page.html").layer_id` → `L6`；`HYGIENE` 仍绿。
-  - **条款**：`SC3-A11`；`spec.md` §5.7.2/§5.7.3、`design.md` §2.7.1、U-02。
-  - **边界（三种裁决分支，必须选一）**：**A（默认，无需扩白名单）** 用 `.html` 后缀承载原始字节，`gbk_page.html` 替代 `gbk_page.bin`，报告登记"文件名偏差、字节语义不变"；**B** 由用户确认后把 L6 追加 `.bin/.txt`（属白名单数据变更，需重新跑 2.7 的 L1–L5 不变断言）；**C** 挂起 5 组字节夹具（则 `SC3-A11` 只能取证 7/12，RT-01 边界不完整）。**不得**由实现者自行选 B。
-  - **回滚**：删 `edge/`。
+### 5.3 `fixtures/web/edge/` 12 组边界夹具（TQ-2 = B，原始字节后缀）
+- [ ] 建 12 组边界输入；**5 组字节夹具用 `.bin/.txt`、7 组结构夹具用 `.html`**（TQ-2 = B 已裁决）
+  - **目标**：让 `SC3-A11` 的 12 组用例有文件型输入，且后缀与 L6 白名单（`contracts.py:476` 已含 `.bin`/`.txt`）一致。
+  - **文件**（仓库根，共 12 个）：
+    - 字节夹具（5）：`fixtures/web/edge/empty.bin`（0 字节）、`whitespace.txt`（`"   \t\n"`）、`bom_only.bin`（`EF BB BF`）、`gbk_page.bin`（GBK 字节）、`invalid_utf8.bin`（孤立续字节）；
+    - 结构夹具（7）：`deep_10000.html`、`unclosed.html`、`entities.html`、`pre_block.html`、`footnotes.html`、`table_3x3.html`、`login_wall.html`。
+  - **验收 `[本机]`**：后缀分布——`find fixtures/web/edge -maxdepth 1 -type f -name '*.bin' | wc -l` → **4**、`-name '*.txt'` → **1**、`-name '*.html'` → **7**（合计 12）；`empty.bin` 0 字节；`whitespace.txt` 内容为 `"   \t\n"`；`bom_only.bin` 前 3 字节 `EF BB BF`；`gbk_page.bin` 不是合法 UTF-8（`bytes.decode("utf-8")` 抛异常，**原始字节原样保存**）；`invalid_utf8.bin` 含孤立续字节；`deep_10000.html` 含 10,000 层 `div`。**L6 规则可用性（O-1 = B 后为实路径）**：`layer_of("fixtures/web/edge/gbk_page.bin").layer_id == "L6"`、`layer_of("fixtures/web/edge/whitespace.txt").layer_id == "L6"`；`HYGIENE` 的 `check_file_whitelist` 不再因后缀变红。**对 113 例口径影响 = 0**（12 组用例数量不变）。
+  - **验收 `[手工]`**：`docs/specs/sc_parser/report.md` §8.4 登记 **TQ-2 = B 落点**："5 组字节夹具用 `.bin/.txt` 原始字节后缀（与 `spec.md` §5.7.2、`design.md` §2.7.1 一致），7 组结构夹具用 `.html`；后缀承载字节类型，不改变用例语义"；复核命令 `grep -c 'gbk_page.bin' docs/specs/sc_parser/report.md` ≥ 1。**不再登记"`gbk_page.html` 后缀偏差"**（该偏差随 TQ-2 = B 消失）。**对 113 例口径影响 = 0**。
+  - **条款**：`SC3-A11`；`spec.md` §5.7.2/§5.7.3、`design.md` §2.7.1、U-02、TQ-2。
+  - **边界（文件名语义）**：**后缀承载字节类型，不是实现偏好**——`.bin` 表示"原始字节、不保证 UTF-8"，`.txt` 表示"ASCII 空白原始字节"，`.html` 表示"结构型 HTML 输入"；不得因实现读取方便而改用 `.html`，也不得把 GBK 字节写成乱码字符串字面量（`spec.md` §5.7.2）。**对 113 例口径影响 = 0**（12 组用例数量不变）。
+  - **回滚**：删 `fixtures/web/edge/`（本轮不执行）。
 
 ### 5.4 `REVIEW.md`：10 行人工签署
 - [ ] 建 `fixtures/web/expected/REVIEW.md`，逐页记录 `page | reviewer | date | verdict(ok|fix) | notes`
   - **目标**：让"剥离区域清单"与"标题/作者来源"两项有人工背书。
-  - **文件**：`fixtures/web/expected/REVIEW.md`。
+  - **文件**：`fixtures/web/expected/REVIEW.md`（仓库根，O-1 = B）。
   - **验收 `[手工]`**：恰好 10 行数据行；`verdict=fix` 计数 **0**；每行 `notes` 至少包含"剥离区数"或"标题/作者来源"之一。
-  - **验收 `[本机]`**：`python3 -B -c` 解析表格 → `rows=10 fix=0`；`layer_of("fixtures/web/expected/REVIEW.md").layer_id` → `L6`。
+  - **验收 `[本机]`**：`python3 -B -c` 解析表格 → `rows=10 fix=0`；`layer_of("fixtures/web/expected/REVIEW.md").layer_id` → **`L6`**（L6 前缀长 8 > L4 的 1，`.md` 归 L6）。
   - **条款**：`spec.md` §5.7.4；`design.md` §2.7.5。
   - **边界**：`fix>0` 时 RT-01 判不通过；`REVIEW.md` 属 `.md`，L6 与 L4 均允许（归 L6）。
-  - **回滚**：删文件（RT-01 立即不成立）。
+  - **回滚**：删 `fixtures/web/expected/REVIEW.md`（RT-01 立即不成立；本轮不执行）。
 
 ### 5.5 `tests/rt01.rs`：8 个 RT-01 指标用例
 - [ ] 实现 `test_recall_200`、`test_residue_5pct`、`test_excluded_hits`、`test_script_leak`、`test_metadata_10`、`test_block_sha256_10`、`test_stripped_reasons_min`、`test_review_verdict_zero_fix`
   - **目标**：把 `SC3-A8/A10/A12` 的 8 个指标逐项做成**可失败**断言，而不是只打印。
-  - **文件**：`crates/sc-parser/tests/rt01.rs`（≤300 行）+ `tests/support/fixture.rs` 的归一化。
-  - **验收 `[本机]`**：`cargo test -p sc-parser rt01` → **8 passed**；失败时必须打印逐页 `hits_i`（20 列）与 `residue_chars`，**不得**打印正文全文（`SC3-E-05`）。
-  - **验收 `[手工]`**：`test_metadata_10` 的四行合计：`title=10/10`、`byline=10/10`、`published_at ≥ 8/10`、`language=10/10`；`test_stripped_reasons_min` 每页 ≥2 类 `reason`，且 10 页覆盖 `structural/wordlist/comment/ad/repeated` 各 ≥1（`SC3-A8` 的 `reason=comment ≥1` 与 `reason=repeated ≥1`）。
+  - **文件**：`crates/sc-parser/tests/rt01.rs`（≤300 行）+ `tests/support/fixture.rs` 的归一化（`path()` 以仓库根为基准，见 5.1 的 O-1 = B 说明）。
+  - **验收 `[本机]`（两阶段，v1.1.1 口径）**：**5.5 首跑**（金标 `expected_block_sha256` 仍为空串）→ `cargo test -p sc-parser rt01` 为 **7 passed / 1 failed**，唯一失败例必须是 `test_block_sha256_10` 且断言消息含"待回填 expected_block_sha256"（空串口径见 5.2）；**5.6 回填后** → **8 passed**。**不得**为了首跑变绿而把该用例跳过、`#[ignore]` 或提前 `return`。失败时必须打印逐页 `hits_i`（20 列）与 `residue_chars`，**不得**打印正文全文（`SC3-E-05`）。**对 113 例口径影响 = 0**（8 个 `rt01` 用例数量不变，只改两阶段判定）。
+  - **验收 `[手工]`**：`test_metadata_10` 的四行合计：`title=10/10`、`byline=10/10`、`published_at ≥ 8/10`、`language=10/10`；`test_stripped_reasons_min` 每页 ≥2 类 `reason`，且 10 页覆盖 **`structural`（含词表阶段）/`comment`/`ad`/`repeated` 各 ≥1**（`SC3-A8` 的 `reason=comment ≥1` 与 `reason=repeated ≥1`）。**命名口径（v1.2，按 TQ-12 已裁决 A；v1.1 原文误写 `wordlist` 单列）**：`StripReason` 实测 **9 变体且不存在 `Wordlist`**（`api.rs:366-385`；`grep -rn 'Wordlist' crates/sc-parser/src` → **0**），阶段 2 词表命中返回 `StripReason::Structural`（`internal/strip.rs:158-179`），故本条**不要求** `wordlist` 单列 reason；`spec.md` §5.3.1-13 / `SC3-E-42` 字面列有 `wordlist` 名，**本轮不改 `spec.md`**，该命名偏差由 `report.md` §8.4 登记。**若后续改判 TQ-12 = B（新增 `Wordlist` 变体）**，本条回改为 5 类（`structural/wordlist/comment/ad/repeated`）并重跑 `rt01`。**对 113 例口径影响 = 0**（8 个 `rt01` 用例数量不变）。
   - **条款**：`SC3-A8/A10/A12`、`SC3-E-55/61`；`design.md` §2.7.4、§2.1.4.5。
-  - **边界**：`hits_i ≥ 17/20` 必须逐页断言（防止"9 页满分 + 1 页全失"）；`excluded_hits ≤ 10`；`script_leak=0` 覆盖 `<script`/`</script`/`javascript:`/`function(`/`var `/`const `。
+  - **边界**：`hits_i ≥ 17/20` 必须逐页断言（防止"9 页满分 + 1 页全失"）；`excluded_hits ≤ 10`；`script_leak=0` 覆盖 `<script`/`</script`/`javascript:`/`function(`/`var `/`const `；`test_block_sha256_10` 的空串阶段判定与 5.2/5.6 一致（**显式失败，不跳过**）；fixture 读取一律走 `support::fixture::path()`（仓库根基准），**不得**写 `CARGO_MANIFEST_DIR/fixtures`。
   - **回滚**：删用例（`rt01` 回骨架）。
 
 ### 5.6 首跑与 `expected_block_sha256` 闭环（D-17）
 - [ ] 首次运行产出 10 个块序列指纹，人工核对块序列后写回金标
   - **目标**：指纹只作"防回归压缩表示"，**不**替代人工对块序列的核对（D-17）。
-  - **文件**：`fixtures/web/expected/*.json`（回填 `expected_block_sha256`）。
-  - **验收 `[本机]`**：10 个值均为 **64 位小写十六进制**（正则 `^[0-9a-f]{64}$`）；`test_block_sha256_10` 复跑通过；`tests/support/sha256.rs` 的 2 个 NIST 向量通过。
+  - **文件**：`fixtures/web/expected/*.json`（回填 `expected_block_sha256`；仓库根，O-1 = B）。
+  - **验收 `[本机]`**：**回填前**，`test_block_sha256_10` 必须为**显式失败**且消息含"待回填 expected_block_sha256"（5.5 首跑 7 passed / 1 failed）；**回填后** 10 个值均为 **64 位小写十六进制**（正则 `^[0-9a-f]{64}$`），`cargo test -p sc-parser rt01` → **8 passed**，`test_block_sha256_10` 复跑通过；`tests/support/sha256.rs` 的 2 个 NIST 向量通过。**对 113 例口径影响 = 0**。
   - **验收 `[手工]`**：每页核对记录含"块数 + 前 5 块 `kind` + 每块前 32 字符"；核对人签署；**不得**把全文贴进日志。
   - **条款**：`SC3-A12`、`SC3-E-05/59`；`design.md` §2.6.2、§2.7.3、D-17。
   - **边界**：指纹字节串规范固定为 `kind\x1f text\x1f level\x1f ordered\x1f lang\x1f cells.join(\x1e)`，块间 `\x1d`；缺失字段写空串。
-  - **回滚**：清空 10 个 `expected_block_sha256`（`test_block_sha256_10` 随即失败，属预期）。
+  - **回滚**：清空 10 个 `expected_block_sha256`（`test_block_sha256_10` 随即**显式失败**，与 5.5 首跑口径一致；本轮不执行）。
 
 ### 5.7 召回/残留口径核对（U-06）
 - [ ] 核对归一化函数、`hits_i`、`residue_chars` 三项口径与 `spec.md` §5.7.4 一致
@@ -705,7 +856,7 @@ cmp docs/specs/sc_parser/spec.md .codeartsdoer/specs/sc_parser/spec.md   # → �
   - **文件**：`crates/sc-parser/tests/boundary.rs`（≤320 行，含 3.8 的 canary 位置）。
   - **验收 `[本机]`**：`cargo test -p sc-parser boundary` → **12 passed**（canary 另计 1）；逐组：空文档 → `empty_input`；纯脚本 → `no_content` + `script_leak=0`；单段落 → 1 块、`confidence ≥ 30`；深嵌套 → 不 panic + `too_deep`；8 MiB 边界 → 恰好通过 / +1 `too_large` / 9 MiB ≤20 ms；GBK → `invalid_encoding` + `fffd_ratio=0`；未闭合 → ≥2 块；实体 → 前四个解码、后两个保留 + `unknown_entity_count=2`；`pre` → 逐字符；脚注 → 2 块、编号 `1,2`；表格 → 3 个 `TableRow` / 关闭 0 个 + warning；登录墙 → `no_content` + `teaser_chars=0`。
   - **条款**：`SC3-A11`、`SC3-E-13…18/22/26/38/43/45…54/57/59`；`design.md` §2.9.2。
-  - **边界**：12 组中可用 `&str` 内联的必须内联（"解析核心不依赖 fixture"）；只有 5.3 的文件型输入才读 `fixtures/web/edge/`，路径以 `CARGO_MANIFEST_DIR` 为基准。
+  - **边界**：12 组中可用 `&str` 内联的必须内联（"解析核心不依赖 fixture"）；只有 5.3 的文件型输入才读 `fixtures/web/edge/`，一律经 `tests/support/fixture.rs::path()` 解析，基准为**仓库根**（`env!("CARGO_MANIFEST_DIR")` 的上两级 + `fixtures`；O-1 = B），**不得**写 `CARGO_MANIFEST_DIR/fixtures` 或绝对路径字面量。
   - **回滚**：删 12 例（`boundary` 仅剩 canary）。
 
 ### 6.3 `tests/determinism.rs`：3 例（`SC3-A9/A12`）
@@ -742,7 +893,7 @@ cmp docs/specs/sc_parser/spec.md .codeartsdoer/specs/sc_parser/spec.md   # → �
   - **文件**：`crates/sc-parser/Cargo.toml`（只读）。
   - **验收 `[本机]`**：`python3 -B -c` 读 `Cargo.toml` → `dev-dependencies` 键**不存在**；`grep -rnE 'insta|tempfile|rand::|rstest|proptest|serde_json|sha2' crates/sc-parser` → **0**；`DEPS` → `dev_edges=0 build_edges=0`。
   - **条款**：Q-12、C-4；`design.md` §2.9.3、`spec.md` C-4。
-  - **边界**：`scraper` 必须留在 `[dependencies]`；任何 dev 依赖都会使 `external` 与白名单再变，属未裁决。
+  - **边界**：`scraper` 必须留在 `[dependencies]`；任何 dev 依赖都会使 `external` 与白名单再变，须另行登记（非本裁决范围）。
   - **回滚**：无（未改）。
 
 ### 6.7 本机 vs 仅 CI 判定，与 workspace 总数
@@ -893,9 +1044,9 @@ cmp docs/specs/sc_parser/spec.md .codeartsdoer/specs/sc_parser/spec.md   # → �
 
 ### 8.4 未验证 / 缺口 / 回滚专节
 - [ ] 列"未验证项、覆盖缺口、回滚序列、状态"四块
-  - **目标**：TQ-1…TQ-10 与 G-1…G-12 全部有落点，避免"看起来完成了"。
+  - **目标**：TQ-1…TQ-15 与 G-1…G-12 全部有落点，避免"看起来完成了"。
   - **文件**：`docs/specs/sc_parser/report.md`。
-  - **验收 `[手工]`**：未验证项至少含——`scraper` 版本/K/license/MSRV（若 TQ-1 未解）、CI 第 7 步 `cargo-deny` 结论（TQ-10）、`mapping_ok=true`（TQ-5）、真实站点覆盖为零（G-7）、L6 后缀（TQ-2）；缺口至少含——`fixtures` 合成而非真实、无 NFC、只支持 UTF-8、`InvalidOption` 第 9 变体、`reference_year` 未登记 `spec.md` §6.5。
+  - **验收 `[手工]`**：未验证项至少含——`scraper` 版本/K/license/MSRV（若 TQ-1 未解）、CI 第 7 步 `cargo-deny` 结论（TQ-10）、`mapping_ok=true`（TQ-5）、真实站点覆盖为零（G-7）；缺口至少含——`fixtures` 合成而非真实、无 NFC、只支持 UTF-8、`InvalidOption` 第 9 变体、`reference_year` 未登记 `spec.md` §6.5、**`wordlist` 命名偏差**（`SC3-E-42` 字面列 `wordlist`，实测无该变体、并入 `structural`；TQ-12 = A 已在 `design.md` §2.1.4.5 说明 9 变体口径，`spec.md` 本体未改，见 4A/DV-2 与 5.5）、**TQ-2 = B 后缀落点**（5 个字节夹具用 `.bin/.txt`，7 个结构夹具用 `.html`，见 5.3）、**TQ-13 可选字段实现待补**（`PartialStats.confidence` 已裁决 A，本轮未改代码）。**不再登记"`gbk_page.html` 后缀偏差"与"fixture 落盘在 crate 内"两项**——二者分别随 TQ-2 = B、O-1 = B 消失；O-1 = B 只保留"6 个 HTML 尚待迁移到 `fixtures/web/`"的交付动作。**对 113 例口径影响 = 0**。
   - **验收 `[手工]`**：回滚序列**按逆序**且每步可独立回滚：① 删 CI 第 15 步 → ② 删 perf/mutation 用例 → ③ 先删 `fixtures/` 再删 L6 → ④ 先删依赖再删白名单 → ⑤ 删 `dom.rs` 及其依赖模块；写明"④ 顺序颠倒会 `stale=1` 红"。
   - **条款**：`spec.md` §5.7.5-3/-6、§5.7.6；`design.md` §2.11.2、§2.13。
   - **边界**：状态只能写"进行中/未开始"之一，**不得**写"完成"（除非 `SC3-A2…A15` 全部本机或 CI 实证通过）。
@@ -906,7 +1057,7 @@ cmp docs/specs/sc_parser/spec.md .codeartsdoer/specs/sc_parser/spec.md   # → �
   - **目标**：让任务台账与报告一致，且 `tasks.md` 镜像逐字节一致。
   - **文件**：`docs/todo.md`（仅第 59 行）、`docs/specs/sc_parser/tasks.md`、`.codeartsdoer/specs/sc_parser/tasks.md`。
   - **验收 `[本机]`**：`grep -n 'T-09' docs/todo.md` 的行号仍为 **59**，状态与 8.4 一致；`cmp docs/specs/sc_parser/tasks.md .codeartsdoer/specs/sc_parser/tasks.md` → 无输出；`SHA(docs/todo.md)` 由 `6646d4aa…` 变为新值并登记（证明只改这一行，`git diff --stat` 为 `1 file changed`）。
-  - **验收 `[手工]`**：`docs/specs/sc_parser/{spec,design}.md` 的 sha256 仍为 `55171745…` / `24f41984…`（证明未改上游）。
+  - **验收 `[手工]`**：`docs/specs/sc_parser/spec.md` 的 sha256 仍为 `55171745…`（规格本体未改）；`docs/specs/sc_parser/design.md` 因 **v1.1 实现回写**由 `24f41984…` 变为 `6b93835e…814`（只新增注记、`git diff` 为 0 删除），**这是用户授权的文档修订，不是上游偷改**；若两侧哈希与此不符，判本任务失败。
   - **条款**：`spec.md` §5.7.5-3；`design.md` §2.10.4、U-11。
   - **边界**：**只改** T-09 一行；不得改 T-06/T-07/T-08/T-10 的行；`report.md` **不建**镜像（与前序一致）。
   - **回滚**：`git checkout -- docs/todo.md`（`SHA` 回 `6646d4aa…`）。
@@ -1038,12 +1189,19 @@ cmp docs/specs/sc_parser/spec.md .codeartsdoer/specs/sc_parser/spec.md   # → �
 | 2 | "50 ms 达标"（当实测 80 ms） | `p95=80 target=50 budget=200 verdict=达门限未达目标` |
 | 3 | "实测 10 个真实站点" | "10 个合成 fixture，结构等价，非真实抓取"（C-7/G-7） |
 | 4 | `rs=65` | `rs=64`（并列出 design 预测 65 的原因，TQ-3） |
-| 5 | "L6 支持 .bin/.txt" | "L6 仅 `.html/.json/.md`；字节夹具用 `.html` 承载或待 TQ-2 裁决" |
+| 5 | "L6 支持 .bin/.txt" | "TQ-2 = B：L6 已含 `.html/.json/.md/.bin/.txt`；字节夹具用 `.bin/.txt`，结构夹具用 `.html`" |
 | 6 | "cargo-deny 已绿" | "CI 第 7 步结论**未取得**"（TQ-10/G-5） |
 | 7 | "113 例全部本机通过" | `110 passed / 5 ignored`；mutation 与 perf 标 `[本机·耗时]` 或 `[仅 CI]` |
 | 8 | "无 NFC 已处理" | `nfc=not_applied`（U-06） |
 | 9 | "8 个失败码" | "8 个解析码 + `InvalidOption`（参数码）单列"（D-19） |
 | 10 | "依赖零风险" | 列出 K 未实测、许可证未实测（若 TQ-1 未解）与 RK-1…RK-4 |
+| 11 | "行数全部达标" | `api=502` / `pipeline=483` / `dom=425` / `strip=420`；TQ-11 = A 已放宽上限为 520/500/440/440，且 **24 文件口径优先**；见 4A/DV-1 |
+| 12 | "`StripReason` 8 变体" | "实为 **9 变体**（8 个阶段语义 + `LayoutTable`），阶段 2 复用 `structural`、无 `Wordlist`"；TQ-12 = A，见 4A/DV-2 |
+| 13 | "`SC3-E-57` 已保留 confidence" | "TQ-13 = A：`PartialStats` 定为三计数 + 可选 `confidence: Option<u8>`，实现待补；现状仍为 3 字段"；见 4A/DV-3 |
+| 14 | "`node_count` 含文本节点、`html` 深度 1" | "TQ-14 = A：口径为**元素节点数**、`html` 深度 **0**（v1.0 口径保留为历史）"；见 4A/DV-4 |
+| 15 | "`sup` 已渲染 `[n]` / 作者简介已回填 byline" | "四项未接线，转 TD-1…TD-4"；见 4A/DV-6 |
+
+> 上表 11–15 为 **v1.1 新增**，只约束 `report.md` 的写法；**对 113 例口径影响 = 0**，不改动既有 1–10 条。
 
 ---
 
@@ -1052,13 +1210,15 @@ cmp docs/specs/sc_parser/spec.md .codeartsdoer/specs/sc_parser/spec.md   # → �
 ```bash
 find crates -name '*.rs' | wc -l                                   # → 64
 wc -l crates/sc-parser/src/lib.rs                                   # → 11
+wc -l crates/sc-parser/src/{api,pipeline}.rs crates/sc-parser/src/internal/{dom,strip}.rs  # → 502/483/425/420（TQ-11=A：上限 520/500/440/440）
 python3 -B scripts/verify_deps.py                                   # → passed=9, unlisted=0 stale=0
-python3 -B scripts/check_repo_hygiene.py                            # → passed=8, I-1 rust_sources=64
+python3 -B scripts/check_repo_hygiene.py                            # → passed=8, I-1 rust_sources=64（**前提**：O-1=B 的迁移动作已完成；迁移前实测 passed=7 failed=1、violations=6）
+find fixtures/web -type f | wc -l                                  # → 33（5.1–5.4 完成态：10 页 + 10 金标 + 12 边界 + REVIEW.md）
 python3 -B scripts/check_ci_contract.py                             # → passed=7
 python3 -B -m unittest discover -s scripts/tests -t scripts         # → Ran 41 tests OK
 cargo test -p sc-parser                                             # → 110 passed; 0 failed; 5 ignored
 cmp docs/specs/sc_parser/tasks.md .codeartsdoer/specs/sc_parser/tasks.md  # → 无输出
-shasum -a 256 docs/specs/sc_parser/{spec,design}.md                 # → 55171745… / 24f41984…（未改）
+shasum -a 256 docs/specs/sc_parser/{spec,design}.md                 # → 55171745…（spec 未改）/ c036114c…dc2e（design v1.2 裁决回写）
 ```
 
 **T-09 的完成判据**：`SC3-A2…A15` 全部在本机或 CI 取得**真实结论**，且 `SC3-A16` 的隔离项通过；`mapping_ok` 按 U-01 记 `2/5`，**不阻塞**"T-09 完成"的判定，但必须在报告显式登记。任一项"未验证/未取得"时，`todo.md` 只可回填实际进度，**不得**标 100%。

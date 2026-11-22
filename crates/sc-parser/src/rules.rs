@@ -78,62 +78,111 @@ pub const REGION_EXEMPTIONS: &[&str] = &["article", "main", "pre", "code", "bloc
 /// 空白分隔符集合。
 pub const SEPARATORS: &[char] = &[' ', '\t', '\n', '\r', '-', '_', '.', '/'];
 
-/// 评分权重（Σ=10000）。
+/// 评分权重（Σ=10000，`design.md` §2.1.4.4）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScoreWeights {
-    /// 文本密度权重。
-    pub text_density: u32,
-    /// 链接密度权重。
-    pub link_density: u32,
-    /// 标签权重。
-    pub tag_weight: u32,
+    /// 文本量权重。
+    pub text: u32,
+    /// 低链接密度权重。
+    pub link: u32,
     /// 标点权重。
     pub punctuation: u32,
+    /// 块级子节点权重。
+    pub blocks: u32,
     /// 语义权重。
     pub semantic: u32,
 }
 
 /// 评分权重（Σ=10000）。
 pub const SCORE_WEIGHTS: ScoreWeights = ScoreWeights {
-    text_density: 3_000,
-    link_density: 2_000,
-    tag_weight: 2_000,
+    text: 3_000,
+    link: 2_500,
     punctuation: 1_500,
-    semantic: 1_500,
+    blocks: 1_000,
+    semantic: 2_000,
 };
 
-/// 置信度权重（Σ=10000）。
+/// 置信度权重（Σ=10000，`design.md` §2.1.4.9）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConfidenceWeights {
-    /// 文本量。
-    pub text_volume: u32,
-    /// 语义根。
-    pub semantic_root: u32,
-    /// 标点密度。
-    pub punctuation: u32,
-    /// 块多样性。
-    pub block_variety: u32,
+    /// 覆盖度（正文根 plain / 全页 plain）。
+    pub coverage: u32,
     /// 低链接密度。
-    pub low_link_density: u32,
+    pub link: u32,
+    /// 结构（块数 + 标题）。
+    pub structure: u32,
+    /// 洁净度（剥离占比）。
+    pub clean: u32,
+    /// 语义根。
+    pub semantic: u32,
 }
 
 /// 置信度权重（Σ=10000）。
 pub const CONFIDENCE_WEIGHTS: ConfidenceWeights = ConfidenceWeights {
-    text_volume: 3_000,
-    semantic_root: 2_500,
-    punctuation: 2_000,
-    block_variety: 1_500,
-    low_link_density: 1_000,
+    coverage: 3_000,
+    link: 2_000,
+    structure: 2_000,
+    clean: 1_500,
+    semantic: 1_500,
 };
 
-/// 语义权重表（0..=10000）。
+/// 语义权重表（0..=10000）；未登记标签取 1000。
 pub const SEMANTIC_WEIGHTS: &[(&str, u32)] = &[
     ("article", 10_000),
     ("main", 9_000),
-    ("section", 3_000),
-    ("div", 1_000),
-    ("body", 500),
+    ("section", 6_000),
+    ("div", 4_000),
+    ("td", 2_000),
 ];
+
+/// 未登记标签的语义权重。
+pub const SEMANTIC_FALLBACK: u32 = 1_000;
+
+/// `role=main`/`role=article` 的语义加成。
+pub const SEMANTIC_ROLE_BONUS: u32 = 1_000;
+
+/// `itemprop=articleBody` 的语义加成。
+pub const ARTICLE_BODY_BONUS: u32 = 2_000;
+
+/// 块级标签集合（候选容器的直接块子节点计数）。
+pub const BLOCK_TAGS: &[&str] = &[
+    "p",
+    "div",
+    "li",
+    "section",
+    "article",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "blockquote",
+    "pre",
+    "table",
+    "tr",
+    "ul",
+    "ol",
+    "figure",
+];
+
+/// 标点密度参考值（8% 为满分）。
+pub const PUNCT_REF: u64 = 800;
+
+/// 块级子节点参考值（20 为满分）。
+pub const BLOCK_REF: u64 = 20;
+
+/// 同构重复判定的链接密度下限。
+pub const REPEATED_LINK_DENSITY: u8 = 30;
+
+/// 评论判定：块文本上限。
+pub const COMMENT_TEXT_MAX: usize = 2_000;
+
+/// 作者简介剥离：可见文本上限。
+pub const AUTHOR_BIO_TEXT_MAX: usize = 300;
+
+/// 剥离记录路径摘要上限。
+pub const STRIP_PATH_MAX: usize = 64;
 
 /// 闸门阈值。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,11 +221,14 @@ pub const ENTITY_NAMES: &[&str] = &[
 
 /// 登录墙短语（小写比较）。
 pub const LOGIN_PHRASES: &[&str] = &[
-    "登录后阅读全文",
-    "请登录后查看",
-    "sign in to continue",
-    "log in to read",
-    "subscribe to read",
+    "login",
+    "sign in",
+    "register",
+    "subscribe",
+    "paywall",
+    "登录后阅读",
+    "付费",
+    "订阅",
 ];
 
 /// 标题后缀最大长度。

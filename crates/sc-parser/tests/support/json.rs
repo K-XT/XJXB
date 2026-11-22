@@ -155,7 +155,13 @@ impl Parser<'_> {
                         _ => return None,
                     }
                 }
-                _ => out.push(byte as char),
+                _ => {
+                    let start = self.pos - 1;
+                    let tail = std::str::from_utf8(&self.bytes[start..]).ok()?;
+                    let character = tail.chars().next()?;
+                    out.push(character);
+                    self.pos = start + character.len_utf8();
+                }
             }
         }
     }

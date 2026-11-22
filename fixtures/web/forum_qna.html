@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta property="og:title" content="缓存穿透与缓存击穿到底有什么区别">
+<meta name="author" content="江问渠">
+<script>var vote = 1;</script>
+</head>
+<body>
+<nav class="site-nav">首页 问答 专栏 活动 用户 登录</nav>
+<article>
+<h1>缓存穿透与缓存击穿到底有什么区别</h1>
+<div class="author-line"><span itemprop="author" class="author">江问渠</span><time datetime="2024-06-15T20:10:00+08:00">2024-06-15</time></div>
+<p>提问者想确认缓存穿透与缓存击穿的区别究竟在哪里。高赞回答先给出两个概念的定义再补充了真实案例。缓存穿透指的是查询根本不存在的数据导致请求落到数据库。</p>
+<p>缓存击穿则是一个热点键过期瞬间引发的并发压力。回答建议对不存在的键写入短期的空值占位。对热点键则可以使用互斥锁或逻辑过期来削峰。</p>
+<p>有读者追问空值占位是否会带来内存膨胀风险。答主解释说可以通过较短的过期时间与容量上限控制。另一位工程师分享了他们在促销场景中的限流经验。</p>
+<p>他们提前把热点商品预热到本地缓存并设置多级回退。监控面板显示峰值期间数据库负载保持平稳。讨论中还提到了布隆过滤器在拦截非法键上的作用。</p>
+<p>有人提醒布隆过滤器存在误判因此仍需兜底查询。楼主最后整理了一份包含代码片段的排查清单。清单按现象原因与处置三个维度组织。</p>
+<p>版主把该回答标记为精华并补充了延伸阅读。一周后提问者回帖说问题已经在生产环境解决。他特别感谢了关于逻辑过期方案的详细说明。</p>
+<p>这个帖子目前仍在更新并持续收集新的实践。社区希望更多一线工程师分享可复现的故障记录。</p>
+<div class="share">分享到微信 分享到微博 订阅专栏</div>
+<ins class="adsbygoogle" data-ad-slot="feed">限时优惠 立即注册领取新人礼包</ins>
+<div class="author-bio">作者简介：后端开发者，关注缓存与高并发系统。</div>
+<div class="card"><a href="#">推荐阅读缓存设计</a><p>延伸阅读材料与背景说明</p></div>
+<div class="card"><a href="#">推荐阅读限流降级</a><p>延伸阅读材料与背景说明</p></div>
+<div class="card"><a href="#">推荐阅读故障复盘</a><p>延伸阅读材料与背景说明</p></div>
+<div class="reply-item"><span class="author">读者甲</span><time datetime="2024-06-15T21:00:00+08:00">06-15</time><p>这条内容的数据来源还需要进一步核实。</p></div>
+<div class="reply-item"><span class="author">读者乙</span><time datetime="2024-06-15T21:06:00+08:00">06-15</time><p>我同意上面的判断并补充一个类似案例。</p></div>
+<div class="reply-item"><span class="author">读者丙</span><time datetime="2024-06-15T21:12:00+08:00">06-15</time><p>希望作者能提供更多可以复核的原始数据。</p></div>
+</article>
+<footer>关于我们 联系方式 版权声明 隐私政策</footer>
+</body>
+</html>

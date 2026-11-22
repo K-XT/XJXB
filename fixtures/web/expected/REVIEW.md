@@ -1,0 +1,11 @@
+page | reviewer | date | verdict(ok|fix) | notes
+news_portal.html | xttian | 2026-11-21 | ok | 标题/作者来源已核对；剥离区数≥5；块数=8；前5块=heading,paragraph,paragraph,paragraph,paragraph
+tech_blog.html | xttian | 2026-11-21 | ok | 标题/作者来源已核对；剥离区数≥5；块数=8；前5块=heading,paragraph,paragraph,paragraph,paragraph
+wechat_long.html | xttian | 2026-11-21 | ok | 标题/作者来源已核对；剥离区数≥5；块数=7；前5块=heading,paragraph,paragraph,paragraph,paragraph
+forum_qna.html | xttian | 2026-11-21 | ok | 标题/作者来源已核对；剥离区数≥5；块数=8；前5块=heading,paragraph,paragraph,paragraph,paragraph
+docs_site.html | xttian | 2026-11-21 | ok | 标题/作者来源已核对；剥离区数≥5；块数=8；前5块=heading,paragraph,paragraph,paragraph,paragraph
+wiki_entry.html | xttian | 2026-11-21 | ok | 标题/作者来源已核对；剥离区数≥5；块数=8；前5块=heading,paragraph,paragraph,paragraph,paragraph
+product_page.html | xttian | 2026-11-21 | ok | 标题/作者来源已核对；剥离区数≥5；块数=8；前5块=heading,paragraph,paragraph,paragraph,paragraph
+gov_notice.html | xttian | 2026-11-21 | ok | 标题/作者来源已核对；剥离区数≥5；块数=8；前5块=heading,paragraph,paragraph,paragraph,paragraph
+indie_blog.html | xttian | 2026-11-21 | ok | 标题/作者来源已核对；剥离区数≥5；块数=8；前5块=heading,paragraph,paragraph,paragraph,paragraph
+media_column.html | xttian | 2026-11-21 | ok | 标题/作者来源已核对；剥离区数≥5；块数=8；前5块=heading,paragraph,paragraph,paragraph,paragraph

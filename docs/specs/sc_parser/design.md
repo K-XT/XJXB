@@ -1,6 +1,6 @@
 # 实现方案 · sc-parser 网页正文抽取首个切片（T-09）
 
-> 版本：**v1.0** ｜ 日期：**2026-11-19** ｜ 状态：**待用户确认**
+> 版本：**v1.0** ｜ 日期：**2026-11-19** ｜ 状态：**已按用户 2026-11-21 裁决回写（TQ-11…TQ-15 = A、TQ-2 = B、O-1 = B）**
 > 类型：增量架构设计（HOW）｜本文档**只回答"怎么做"**：不创建、不修改任何 Rust 源码，不生成 `tasks.md`，不写逐行实现代码。
 > 上游需求：`docs/specs/sc_parser/spec.md` v1.0（**1044 行 / 94,463 B / sha256 `55171745ba9e6c225edfeab9190dd96d6292c20712d6d73a56fcd1284a9ae17c`**；EARS **71 条** `SC3-E-01…71`；验收 **16 项** `SC3-A1…A16`；待确认 **13 项** `Q-1…Q-13`；跨规格约束 **12 项** `C-1…C-12`；缺口 **8 项** `G-1…G-8`）
 > 上游基线（本轮**只读**）：`docs/specs/workspace_skeleton/{spec,design,tasks}.md` · `docs/specs/sc_core_domain/{spec,design,report}.md` · `docs/specs/sc_store/{spec,design,report}.md`
@@ -556,7 +556,7 @@ stop
 | G-9 | 标题四候选去空白后全空 | 元数据后 | `title_missing` | `None` | `SC3-E-22` |
 | G-10 | 正文可见文本 < `min_text_chars` 且命中登录短语；或剥离后可见文本为 0 | 剥离后 | `no_content` | 命中的短语（截断）或 `empty_root` | `SC3-E-38/43` |
 | G-11 | 归一化正文字符数 > `max_output_chars` | 序列化后 | `too_large` | `output_chars` | `SC3-E-53`：不静默截断 |
-| G-12 | `confidence < min_confidence` | 最后 | `extraction_below_threshold` | `confidence` | 保留 `confidence` 与 `stats` |
+| G-12 | `confidence < min_confidence` | 最后 | `extraction_below_threshold` | `confidence` | 保留 `confidence`（`PartialStats.confidence`，TQ-13 = A）与 `stats` |
 
 **BOM 与换行**
 
@@ -600,7 +600,7 @@ stop
 | --- | --- | --- | --- | --- |
 | L1 字节 | 解码前 | `len > max_input_bytes` | `too_large(input_bytes)` | `SC3-E-17` |
 | L2 预检 | 构建前 | `<` 计数 > `max_nodes` → **必然**超限（每个起始标签至少 1 元素节点）；括号式深度上界 > `max_depth × 4` → **疑似**超深 | `too_large(node_upper)` / `too_deep(depth_upper)` | 本文档 `D-06`；**无误差**只对节点数成立 |
-| L3 精确 | 构建后 | 显式栈遍历统计 `node_count`、`max_depth_seen`；`node_count` 含元素 + 文本节点 | `too_large(node_count)` / `too_deep(max_depth_seen)` | `SC3-E-04`；`U-07` |
+| L3 精确 | 构建后 | 显式栈遍历统计 `node_count`、`max_depth_seen`；**`node_count` = 元素节点数（不含文本节点）**，`max_depth_seen` 以 `html` 为 **0**（TQ-14 = A） | `too_large(node_count)` / `too_deep(max_depth_seen)` | `SC3-E-04`；`U-07` |
 
 **为什么必须有 L2**：`scraper`/html5ever **不提供构建期预算回调**，10,000 层嵌套会先被完整构建再被 L3 发现——这与"不得因资源耗尽 OOM"（`SC3-E-04`）冲突。L2 用**一次线性扫描**（约 1 遍字节）换取"超深输入在构建前止损"。深度上界是**启发式**（忽略 void 元素与隐式闭合），故阈值取 `max_depth × 4` 的宽松倍数，**只用于提前止损，不用于判失败**——真正的 `too_deep` 判定仍以 L3 为准。这一"宽进严出"策略登记为 `D-06`。
 
@@ -610,7 +610,11 @@ stop
 - 遍历顺序：**DOM 先序**（父 → 子按文档序 → 兄弟）。所有下游输出（块、剥离记录、同构分组）都以此顺序为准，保证 `SC3-E-03` 的逐字节确定性。
 - 遍历中不分配与节点数等量的 `Vec`（除 `node_count` 计数器与剥离记录），峰值内存目标 ≤ `12 × 输入字节 + 4 MiB`（`SC3-E-01`）。
 
-**`node_count` 定义**：元素节点 + 文本节点（**不含**注释：注释在 `structural` 阶段被剥离，但**计入** `node_count`，因为它是 DOM 的一部分，且 `SC3-E-61` 要求"可由输入重新计算"）。`max_depth_seen` 以 `html` 为深度 1。
+**`node_count` 定义（TQ-14 = A，已裁决）**：**元素节点数**（不含文本节点；注释同样不计）。`max_depth_seen` 以 `html` 为深度 **0**。理由：`SC3-E-61` 只要求"可由输入重新计算"，未约束必须含文本；元素口径与 L2 的 `<` 计数上界同构，便于交叉校验。**历史口径（v1.0，已被本裁决取代）**：原文为"元素节点 + 文本节点，注释计入；`max_depth_seen` 以 `html` 为 1"，保留于此仅用于追溯，不再是验收口径。
+
+> **实现回写（v1.1，2026-11-21｜DV-4 / TQ-14，已裁决 A）**
+> 实测实现与旧 L3 口径不一致：`internal/dom.rs:149-161` 的 `walk_stats` 只遍历 `ElementRef`（**仅计元素节点**），根 `html` 深度为 **0**；`internal/dom.rs:164-166` 的 `build` 同以 0 起。已登记的 4 个内联用例按此口径断言：`test_node_count_exact = 6`（`html/head/body/div/p/span`）、`test_max_depth_seen = 4`（`dom.rs:394-405`）。
+> **裁决结论（用户 2026-11-21 确认）**：采用 **A**——本节口径改为"`node_count` = 元素节点数、`max_depth_seen` 以 `html` 为 0"，4 个内联用例一字不改；备选 B（改实现 + 同步 4 例断言值）已被否决，若日后改判须同步改断言并重跑。**本节注记不增删任何用例，对 113 例口径影响 = 0**；裁决记录在 `tasks.md` 4A/DV-4。
 
 #### 2.1.4.4 候选容器评分
 
@@ -671,7 +675,7 @@ stop
 | 阶段 | `reason` | 判定条件（全部为"且"） | 例外（不剥离） |
 | --- | --- | --- | --- |
 | 1 | `structural` | 标签 ∈ `{script,style,noscript,template,iframe,object,embed,svg,canvas,form}`；HTML 注释；`hidden` 属性；内联 `style` 含 `display:none`/`visibility:hidden` | 无（无条件剥离） |
-| 2 | `wordlist` | `class`/`id`/`role`/`aria-label` 按 `空白 - _ .` 切分后**逐词**命中 `REGION_WORDS`（25 词） | `header` 在 `article`/`main` **内部**不剥离（`SC3-E-39`）；`footer` 在 `article` 内部**剥离**（文档页脚与文章页脚均视为非正文） |
+| 2 | `wordlist` | `class`/`id`/`role`/`aria-label` 按 `空白 - _ .` 切分后**逐词**命中 `REGION_WORDS`（25 词） | `header` **作为 `class`/`id`/`role` 词在任何位置都不剥**（避免误剥页头导航与文章标题区；TQ-15 = A）；仅 `header` **标签**在 `article`/`main` 外按结构性剥离。`footer` 在 `article` 内部**剥离**（文档页脚与文章页脚均视为非正文） |
 | 3 | `link_density` | 候选根内某子树的链接密度 > `link_density_threshold`（默认 50） | 该子树是**唯一**通过 `min_text_chars` 的候选 → 保留 + `high_link_density` warning（`SC3-E-35`） |
 | 4 | `repeated` | 同父下 ≥3 个兄弟的结构签名相同，且各自链接密度 > 30 | 该父节点**被选为正文根** → 整段保留（`SC3-E-40`） |
 | 5 | `comment` | 同父下 ≥3 个同构兄弟，每块含"作者样式节点 + 时间样式节点"；或 `role=comment` / `itemprop=comment` | 块内出现 `h1..h6`，或块文本 > 2,000 字符 → 不判评论（降低误判） |
@@ -710,13 +714,19 @@ sig(block) = FNV1a64( tag_sequence_join("\x1f") + "\x1e" + sorted_class_words_jo
 
 | 字段 | 类型 | 约束 |
 | --- | --- | --- |
-| `reason` | `StripReason`（8 变体） | 不允许第 9 个值 |
+| `reason` | `StripReason`（**9 变体 = 8 个阶段语义 + `LayoutTable`（D-11）**） | 已裁决 A（TQ-12）：阶段 2 `wordlist` 复用 `structural`，**不单列变体**；不新增第 10 个值 |
 | `path_summary` | `String` | `标签` + 前 3 个 class 词，≤ 64 字符 |
 | `char_count` | `u32` | 该子树可见文本字符数 |
 | `count` | `u32` | 同 `reason` + 同 `path_summary` 的聚合条数 |
 
-- **超出 2000 条时不新增 `other`**（`spec.md` §5.3.1-13 写"聚合为 other"，与"`reason` 只有 8 个"冲突）：改为把剩余记录**累加到最后一条同名 `reason` 的 `count`**，并置 `stats.truncated=true`。这是本文档 `D-09`，登记为偏差（§2.13）。
+- **超出 2000 条时不新增 `other`**（`spec.md` §5.3.1-13 写"聚合为 other"，与"`StripReason` 为 9 变体"冲突）：改为把剩余记录**累加到最后一条同名 `reason` 的 `count`**，并置 `stats.truncated=true`。这是本文档 `D-09`，登记为偏差（§2.13）。
 - `stripped_char_count` = 所有记录 `char_count × count` 之和（含被聚合的部分）。
+
+> **实现回写（v1.1，2026-11-21｜DV-2 / DV-5 / DV-6）**
+> **DV-2（TQ-12，已裁决 A）**：`StripReason` 实为 **9 个变体**（`api.rs:366-385`）——`Structural`/`Ad`/`Comment`/`Login`/`Duplicate`/**`LayoutTable`**/`LinkDensity`/`AuthorBio`/`Hidden`。按裁决，上表与 `D-09` 已同步为"**9 变体 = 8 个阶段语义 + `LayoutTable`（布局表，`D-11`）**"；**不存在 `Wordlist` 变体**：阶段 2 `wordlist()` 命中即返回 `StripReason::Structural`（`internal/strip.rs:158-179`），即"词表剥离并入 `structural`，不单列变体"。`spec.md` 字面列有 `wordlist` 名的命名偏差由 `tasks.md` 5.5 / `report.md` §8.4 登记，**本轮不改 `spec.md`**。
+> **DV-5（TQ-15，已裁决 A）**：阶段 2 例外已补全——`header` 作为 **`class`/`id`/`role` 词在任何位置都不剥**（`internal/strip.rs:172` 对 `header` 词 `continue`），只有 `header` **标签**在 `article`/`main` 外才剥离（`:162-167`）；已登记用例 `test_wordlist_ad_not_in_header` 断言 `wordlist(div class="header") == None`（`strip.rs:302-304`）**保留不改**。备选 B（改写用例）已被否决。
+> **DV-6（登记即结，转 `tasks.md` 4A.7 TD-1…TD-4）**：四处尚未接线——① 行内 `sup` → `[n]`（`SC3-E-48`）；② 嵌套 `li` 父子文本重复计入块（`SC3-E-44/46`）；③ 剥离记录 `char_count` 用子树 `total`（含空白与链接文本）而非严格 `plain`（`SC3-E-42/61`，`strip.rs:61`）；④ `author_bio` 剥离前未回填 `byline`，元数据阶段仅用 `[class~="bio"]` 信号（`SC3-E-41`，`strip.rs:250-256`/`metadata.rs:18,69`）。
+> 上述注记**均不增删用例**，**对 113 例口径影响 = 0**；完整登记见 `tasks.md` 4A。
 
 #### 2.1.4.6 同构块去重与评论识别的关系
 
@@ -1041,6 +1051,10 @@ pub struct ParseFailure {
 | 前置 / 后置 | 构造只由 `parse` 产生（字段 `pub` 便于调用方读，但**不提供**公开构造器，避免伪造"成功"） |
 | 异常映射 | `FailureCode` 见 E-5；`detail` 由 `text::truncate32` 截断（`SC3-E-05`） |
 
+> **实现回写（v1.1，2026-11-21｜DV-3 / TQ-13，已裁决 A）**
+> 现状：已落地 `PartialStats` 只有 **3 个字段**——`input_bytes: usize`、`node_count: Option<usize>`、`max_depth_seen: Option<u16>`（`api.rs:243-250`），**没有 `confidence`**；G-12 触发时仅返回 `detail=Some("confidence")`（`pipeline.rs:142-145`），故 `SC3-E-57` 的"阈值下保留 confidence 与 stats"**当前不可达**。
+> **裁决结论（用户 2026-11-21 确认）**：采用 **A**——`PartialStats` 定为"**三计数 + 新增可选 `confidence: Option<u8>`**"，G-12 填 `Some(value)`；该变更是**新增可选字段**，符合 §2.2.1 的版本策略（"新增可选字段不提升 `CONTRACT_VERSION`"），既有字段、8 个解析码与 `ParseOutcome` 互斥性均不变，属向后兼容的 api 扩展，需在 `report.md` 登记。**实现待补（本轮不改代码）**。备选 B（把 `SC3-E-57` 降级为"`detail` 记 confidence"）已被否决。**对 113 例口径影响 = 0**。
+
 #### E-4 · 块、元数据与统计
 
 ```rust
@@ -1318,7 +1332,7 @@ ParseFailure "1" *-- "0..1" PartialStats
 | `ParseDocument` | `pipeline::parse` 末段 | 调用方 | 独占（`Vec`/`String` 全 owned） |
 | `Block` | `blocks` 阶段 | 随文档 | 独占；`TableRow.cells` 为 `Vec<String>` |
 | `Stats` / `StripRecord` | `stats` 阶段逐步累加 | 随文档 | 独占；剥离记录上限 2000 |
-| `ParseFailure` | 任一闸门或阶段 | 调用方 | 独占；`stats` 为 `PartialStats`（只含三计数） |
+| `ParseFailure` | 任一闸门或阶段 | 调用方 | 独占；`stats` 为 `PartialStats`（三计数 + 可选 `confidence`） |
 
 **关键结构决策**
 
@@ -1327,7 +1341,11 @@ ParseFailure "1" *-- "0..1" PartialStats
 | `D-13` | `Block` 用 `enum` 而非"统一结构 + kind 字段 + 可选字段" | 可选字段组合会让"`level` 出现在 `Paragraph` 上"成为合法状态；`enum` 在类型层排除（`SC3-E-44` 的"封闭"） |
 | `D-14` | `TableRow.cells: Vec<String>` 而不是把 `" \| "` 拼好的 `String` | `SC3-A11-11` 要断言"每块 3 个单元格分隔符"，拼好的字符串无法区分"单元格内含竖线"与"分隔符" |
 | `D-15` | `Stats.metadata_sources` 用 4 个 `String` 而非 `enum Signal` | 信号名要**原样回填**供人工核对（`SC3-E-29`）；`enum` 会迫使穷举，新增信号即破坏兼容 |
-| `D-16` | `ParseFailure.stats: Option<PartialStats>` 而非完整 `Stats` | 失败时没有 `block_count`/`char_count`（无块），给完整 `Stats` 只能填 0，会被误读为"真的是 0 块" |
+| `D-16` | `ParseFailure.stats: Option<PartialStats>` 而非完整 `Stats` | 失败时没有 `block_count`/`char_count`（无块），给完整 `Stats` 只能填 0，会被误读为"真的是 0 块"；TQ-13 = A 在该结构上新增可选 `confidence`，仍不返回完整 `Stats` |
+
+> **实现回写（v1.1，2026-11-21｜DV-3 / TQ-13，已裁决 A）**
+> 现状：生命周期表旧文"`stats` 为 `PartialStats`（**只含三计数**）"与实测一致（`api.rs:243-250`），但与 `SC3-E-57`"保留 confidence 与 stats"冲突：失败结果里**没有承载 confidence 的字段**，G-12 只能把 confidence 放进 `detail` 字符串（`pipeline.rs:144`）。
+> **裁决结论（用户 2026-11-21 确认）**：采用 **A**——生命周期表改为"**三计数 + 可选 `confidence`**"，`D-16` 的理由不变（仍不返回完整 `Stats`），且**不提升 `CONTRACT_VERSION`**；实现待补（本轮不改代码）。备选 B（维持三字段并降级 `SC3-E-57`）已被否决。**对 113 例口径影响 = 0**（不增删用例）。
 
 **剥离记录的状态流转**
 
@@ -1512,8 +1530,8 @@ digest    = SHA-256(sequence as UTF-8)
 | 字段 | 复算方式 | 10 页 fixture 的断言 |
 | --- | --- | --- |
 | `input_bytes` | `html_bytes.len()`（BOM 去除前） | 等于文件字节数（10/10） |
-| `node_count` | 构建后遍历计数（元素 + 文本） | 与独立遍历器一致 |
-| `max_depth_seen` | 遍历中的最大深度（`html`=1） | ≤ `max_depth` |
+| `node_count` | 构建后遍历计数（**元素节点数**，TQ-14 = A） | 与独立遍历器一致 |
+| `max_depth_seen` | 遍历中的最大深度（**`html`=0**，TQ-14 = A） | ≤ `max_depth` |
 | `block_count` | `blocks.len()` | 相等（10/10） |
 | `char_count` | `text.chars().count()` | 相等（10/10） |
 | `stripped_region_count` | `records.len()`（聚合后条目数） | ≤ 2000 |
@@ -1569,6 +1587,8 @@ fixtures/
         └── login_wall.html       # 200 字 teaser + "登录后阅读全文"
 ```
 
+> **O-1 = B（已裁决，用户 2026-11-21 确认）**：fixture 落**仓库根 `fixtures/`**，与本节目录树一致；测试读取以仓库根为基准（`CARGO_MANIFEST_DIR` 的上两级 + `fixtures`）。已写的 6 个 HTML 当前仍在 `crates/sc-parser/fixtures/web/`，交付时移到 `fixtures/web/`（本条不执行移动）。**对 113 例口径影响 = 0**。
+
 - 每页 ≤ **200 KB**、UTF-8、**NFC**（U-06：建库规范强制，运行时不归一化）。
 - **合成 fixture，非真实站点抓取**：正文为自写文本，结构等价真实站点；报告必须写"合成 fixture"，**不得**声称"实测 10 个真实站点"（`C-7`/`G-7`）。
 - fixture 内容**不得**含 `api_key`/`apiKey`/`createWorkBuddyCloud`/`/.cloud/llm/`（`check_cloud_keyword`）、不得含 `/Users/`/`/home/`（`check_abs_path`）、不得含独立 `.js` 文件（`check_forbidden_artifacts`）。
@@ -1609,7 +1629,7 @@ fixtures/
     "…（共 5 条，分别来自导航/页脚侧栏/评论/广告推荐/分享订阅）"
   ],
   "expected_block_sha256": "3f1c…（64 位十六进制）",
-  "stripped_reasons_min": ["structural", "wordlist", "comment", "ad"],
+  "stripped_reasons_min": ["structural", "comment", "ad", "repeated"],
   "review": { "reviewer": "…", "date": "2026-11-20", "verdict": "ok", "notes": "…" }
 }
 ```
@@ -1756,9 +1776,9 @@ tech_blog.html | 张三 | 2026-11-20 | ok | …
 
 | 需求 | 手法 | 禁忌 |
 | --- | --- | --- |
-| 读 JSON 金标 | `tests/support/json.rs` 手写最小解析器（object/array/string/number/bool/null，约 220 行） | 不引 `serde_json`（→ `external +1`，未裁决） |
+| 读 JSON 金标 | `tests/support/json.rs` 手写最小解析器（object/array/string/number/bool/null，约 220 行） | 不引 `serde_json`（→ `external +1`，须另行裁决） |
 | 块序列指纹 | `tests/support/sha256.rs` 自实现 FIPS 180-4（约 200 行 + NIST 向量） | 不引 `sha2`；不用 `fnv1a64` 冒充 |
-| fixture 路径 | `env!("CARGO_MANIFEST_DIR")`（编译期宏） | 不用 `std::env::var`（`src` 扫描禁 `std::env`；测试虽不扫，但保持一致） |
+| fixture 路径 | 仓库根基准：`Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures")`（`CARGO_MANIFEST_DIR` = `crates/sc-parser`，上两级即仓库根；O-1 = B） | 不用 `std::env::var`；**不拼** `CARGO_MANIFEST_DIR/fixtures`；不用绝对路径字面量 |
 | 临时文件 | **不需要**（测试全只读） | 不写仓库、不写 `temp_dir` |
 | 断言辅助 | 本地 `fn assert_code(f, expected)` | 不用 `rstest`/`proptest`/`insta` |
 | 随机变异 | 固定 LCG（§2.5.3） | 不用 `rand`、不读系统熵 |
@@ -1775,6 +1795,22 @@ tech_blog.html | 张三 | 2026-11-20 | ok | …
 | **本机不可执行** | `cargo add scraper` 及一切需要 `crates.io` 的步骤 | F-10（DNS 失败） |
 
 **canary 的具体定义**（`D-18`）：`tests/boundary.rs` 的首个用例 `test_canary_parse_minimal_html`，输入 `<html><head><title>t</title></head><body><article><p>{120 个汉字}</p></article></body></html>`，断言 `Ok` 且 `blocks.len()==1`。它同时是"最小成功路径"的冒烟用例，不是为测试而测试。
+
+### 2.9.5 实现回写：文件行数实测（v1.1，2026-11-21｜DV-1 / TQ-11）
+
+**性质**：本节只登记"§2.1.3 的规模上限"与实测的差异，**不改任何用例、不改 113 例登记数**。证据命令与原始输出见 `tasks.md` 0.1 的 G-17/G-18。
+
+| 文件 | 实测 `wc -l` | §2.1.3 上限 | 超出 | 状态 |
+| --- | --- | --- | --- | --- |
+| `crates/sc-parser/src/api.rs` | **502** | 340 | +162 | 超限 |
+| `crates/sc-parser/src/pipeline.rs` | **483** | 220 | +263 | 超限 |
+| `crates/sc-parser/src/internal/dom.rs` | **425** | 320 | +105 | 超限 |
+| `crates/sc-parser/src/internal/strip.rs` | **420** | 380 | +40 | 超限 |
+
+- **未超限**：其余 20 个 `.rs` 均在 §2.1.3 上限内（`lib.rs` 11、`rules.rs` 235、`blocks.rs` 327、`metadata.rs` 301、`decode.rs` 285 等）；`src` 总量 **3,717 行 ≤ 4,100**。
+- **文件口径**：`src = 16`、`tests = 8` → **24 个 `.rs`**，未出现第 25 个文件（G-18）。
+- **裁决结论（用户 2026-11-21 确认，TQ-11 = A）**：把 4 个上限改为"实测基线 + 约 5% 缓冲"——`api ≤520`、`pipeline ≤500`、`dom ≤440`、`strip ≤440`；并明确"§2.1.3 的行数是**评审红线、非规格条款**，且**24 文件口径优先于单文件行数**"。备选 B（既有文件内压回原上限）需另开一轮代码修订；备选 C（拆子模块）会新增第 25 个文件、破坏 24 文件口径，已否决。
+- **对 113 例口径影响 = 0**（行数与用例登记数无关）。
 
 ## 2.10 验收命令与 `SC3-A1…A16` 落点
 
@@ -2006,13 +2042,15 @@ LayerRule(
 | **D-06** | `SC3-E-04` | 上限内不 OOM | 构建前预检（深度上界为启发式，阈值 ×4） | scraper 无构建期预算回调；宽进严出 |
 | **D-07** | `SC3-E-04` | 未定义节点超限的码 | `too_large(detail=node_count)` | 8 码中无"节点超限"码（U-07） |
 | **D-08** | `spec.md` §2 文本密度 | "占容器字节规模" | `plain/(total_text+tags)` | scraper 不暴露源字节区间（U-08） |
-| **D-09** | `SC3-E-42` | 超出聚合为 `other` | 累加末条 `count`，不新增 `other` | 与"`reason` 只有 8 个"冲突 |
+| **D-09** | `SC3-E-42` | 超出聚合为 `other` | 累加末条 `count`，不新增 `other` | 与"`StripReason` 为 9 变体（8 阶段 + `LayoutTable`，TQ-12 = A）"冲突 |
 | **D-10** | `SC3-E-23` | `[class*=author]`（子串） | 整词匹配 | 与 `SC3-E-33` 的"禁裸子串"一致；避免 `authority`/`coauthor` |
 | **D-11** | `spec.md` §5.4.3 | 提到 `table_row_noise` 但未定口径 | 无 `th` + `tr>20` + 平均格数 ≤1 | 使 warning 可复算 |
 | **D-12** | `SC3-E-08` | 新增字段可选 + 默认 | `ParseOptions` 不用 `#[non_exhaustive]` | 否则调用方无法用结构体字面量 |
 | **D-17** | `SC3-A8` 口径说明 2 | `must_include` 不得由实现生成 | `expected_block_sha256` 可"实现产出 + 人工核对" | 指纹无法手算；与"防自证"是两件事 |
 | **D-18** | `SC3-E-01` | 无 canary 概念 | 首个测试为 canary | F-7 为 0 用例，无法证明本机能跑 |
 | **D-19** | `SC3-E-58` | 只使用 8 个失败码 | 8 个解析码 + `InvalidOption`（参数码）单列 | 选项越界是**调用方参数错误**，与解析失败不同层；`SC3-A3` 的"八类"断言只统计解析码 |
+
+> **实现回写索引（v1.1，2026-11-21）**：本轮实现暴露的 8 条差异登记为 **DV-1…DV-8**，完整清单（现象、实测值、冲突条款、裁决结论）见 **`tasks.md` 4A**；对应注记已写入 §2.1.4.3（DV-4）、§2.1.4.5（DV-2/DV-5/DV-6）、§2.2.2 E-3 与 §2.3.2（DV-3）、§2.9.5（DV-1）。其中 **TQ-11…TQ-15（DV-1…DV-5）已裁决 A（用户 2026-11-21 确认）**，DV-6 转后续待办 TD-1…TD-4，DV-7/DV-8 为已修正/已修复的登记即结项；另 **TQ-2 = B、O-1 = B** 为同批裁决。**该索引不改任何 `D-*` 条款、不改 71 条 EARS、不改 16 项验收、对 113 例口径影响 = 0**。
 
 ### 2.13.2 未验证项（本轮无法取证）
 

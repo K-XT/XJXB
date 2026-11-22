@@ -143,6 +143,17 @@ impl core::fmt::Display for ParseFailure {
 
 impl std::error::Error for ParseFailure {}
 
+impl ParseFailure {
+    /// 构造失败结果；`detail` 按 32 字符截断（`SC3-E-05`）。
+    pub fn new(code: FailureCode, detail: Option<&str>) -> Self {
+        ParseFailure {
+            code,
+            detail: detail.map(crate::internal::text::truncate32),
+            stats: None,
+        }
+    }
+}
+
 /// 七类正文块。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
@@ -225,6 +236,8 @@ pub struct Stats {
     pub truncated: bool,
     /// 元数据来源。
     pub metadata_sources: MetadataSources,
+    /// 剥离记录（≤2000）。
+    pub strips: Vec<StripRecord>,
 }
 
 /// 失败时的部分统计。
@@ -236,6 +249,8 @@ pub struct PartialStats {
     pub node_count: Option<usize>,
     /// 最大深度（若已解析）。
     pub max_depth_seen: Option<u16>,
+    /// 阈值失败时的置信度。
+    pub confidence: Option<u8>,
 }
 
 /// 元数据来源（四键恒存在）。
@@ -331,7 +346,7 @@ impl FailureCode {
     }
 }
 
-impl core::fmt::Display for FailureCode {
+impl std::fmt::Display for FailureCode {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.write_str(self.as_str())
     }
@@ -342,8 +357,12 @@ impl core::fmt::Display for FailureCode {
 pub struct StripRecord {
     /// 原因。
     pub reason: StripReason,
-    /// 剥离字符数。
+    /// 路径摘要（`标签` + 前 3 个 class 词，≤64 字符）。
+    pub path_summary: String,
+    /// 剥离字符数（单条）。
     pub chars: usize,
+    /// 同因聚合次数。
+    pub count: u32,
 }
 
 /// 剥离原因。
@@ -361,6 +380,12 @@ pub enum StripReason {
     Duplicate,
     /// 布局表。
     LayoutTable,
+    /// 链接密度过高。
+    LinkDensity,
+    /// 作者简介。
+    AuthorBio,
+    /// 隐藏元素。
+    Hidden,
 }
 
 /// 解析阶段。

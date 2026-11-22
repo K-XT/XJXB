@@ -10,6 +10,7 @@ const REPLACEMENT: char = '\u{FFFD}';
 #[derive(Debug)]
 pub(crate) struct Decoded {
     pub(crate) text: String,
+    pub(crate) dom_text: String,
     pub(crate) unknown_entity_count: usize,
     pub(crate) warnings: Vec<Warning>,
 }
@@ -43,7 +44,7 @@ pub(crate) fn decode(
         return Err(FailureCode::NotHtml);
     }
 
-    let (text, unknown_entity_count) = decode_entities(&normalized);
+    let (text, dom_text, unknown_entity_count) = decode_entities(&normalized);
 
     let mut warnings = Vec::new();
     if declares_non_utf8(content_type) {
@@ -56,6 +57,7 @@ pub(crate) fn decode(
 
     Ok(Decoded {
         text,
+        dom_text,
         unknown_entity_count,
         warnings,
     })
@@ -94,17 +96,20 @@ fn declares_non_utf8(content_type: Option<&str>) -> bool {
     }
 }
 
-fn decode_entities(input: &str) -> (String, usize) {
+fn decode_entities(input: &str) -> (String, String, usize) {
     let mut out = String::with_capacity(input.len());
+    let mut escaped = String::with_capacity(input.len());
     let mut unknown = 0usize;
     let mut rest = input;
 
     while let Some(position) = rest.find('&') {
         out.push_str(&rest[..position]);
+        escaped.push_str(&rest[..position]);
         rest = &rest[position..];
 
         let Some(end) = rest.find(';') else {
             out.push('&');
+            escaped.push('&');
             rest = &rest[1..];
             continue;
         };
@@ -112,15 +117,19 @@ fn decode_entities(input: &str) -> (String, usize) {
         let entity = &rest[1..end];
         if let Some(character) = resolve_entity(entity) {
             out.push(character);
+            escaped.push(character);
         } else {
             out.push_str(&rest[..=end]);
+            escaped.push_str("&amp;");
+            escaped.push_str(&rest[1..=end]);
             unknown += 1;
         }
         rest = &rest[end + 1..];
     }
 
     out.push_str(rest);
-    (out, unknown)
+    escaped.push_str(rest);
+    (out, escaped, unknown)
 }
 
 fn resolve_entity(entity: &str) -> Option<char> {

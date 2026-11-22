@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="author" content="文档组">
+<meta name="date" content="2024-03-18">
+<script>var docs = 1;</script>
+</head>
+<body>
+<nav class="site-nav">首页 指南 参考 示例 更新日志</nav>
+<article>
+<h1>配置加载的优先级与覆盖规则</h1>
+<time datetime="2024-03-18">2024-03-18</time>
+<p>本节介绍配置加载的优先级与常见覆盖规则。配置文件按默认值环境变量与命令行参数依次覆盖。环境变量的名称统一使用大写字母与下划线分隔。</p>
+<p>命令行参数支持短选项与长选项两种写法。若同一参数重复出现则以最后一次出现的值为准。配置解析失败时会返回包含字段路径的错误信息。</p>
+<p>调用方应当在上层统一记录错误并终止启动流程。示例展示了如何覆盖数据库连接池的最大连接数。该参数默认值为十并允许调整到一百。</p>
+<p>调整之前需要评估数据库端的连接上限。文档同时说明了连接超时与获取超时的区别。连接超时针对建立网络连接的过程。</p>
+<p>获取超时针对从连接池取出可用连接的过程。两者混用会导致排查方向出现偏差。建议在日志中同时打印两个超时值。</p>
+<p>本节末尾给出了一个完整的最小配置示例。示例可以直接复制到项目根目录后修改。修改完成后运行校验命令确认配置合法。</p>
+<p>若校验通过服务会在下一个周期自动加载。更多高级用法请参考后续章节的说明。</p>
+<div class="share">分享到微信 分享到微博 订阅专栏</div>
+<ins class="adsbygoogle" data-ad-slot="docs">限时优惠 立即注册领取新人礼包</ins>
+<div class="author-bio">作者简介：技术文档维护小组，负责配置与部署章节。</div>
+<div class="card"><a href="#">推荐阅读部署指南</a><p>延伸阅读材料与背景说明</p></div>
+<div class="card"><a href="#">推荐阅读参数说明</a><p>延伸阅读材料与背景说明</p></div>
+<div class="card"><a href="#">推荐阅读升级路径</a><p>延伸阅读材料与背景说明</p></div>
+<div class="reply-item"><span class="author">读者甲</span><time datetime="2024-03-18T12:00:00+08:00">03-18</time><p>这条内容的数据来源还需要进一步核实。</p></div>
+<div class="reply-item"><span class="author">读者乙</span><time datetime="2024-03-18T12:06:00+08:00">03-18</time><p>我同意上面的判断并补充一个类似案例。</p></div>
+<div class="reply-item"><span class="author">读者丙</span><time datetime="2024-03-18T12:12:00+08:00">03-18</time><p>希望作者能提供更多可以复核的原始数据。</p></div>
+</article>
+<footer>关于我们 联系方式 版权声明 隐私政策</footer>
+</body>
+</html>
