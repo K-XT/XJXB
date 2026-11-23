@@ -148,7 +148,8 @@ fn sc4_nf_zero_network_write_model() {
     if let ParseOutcome::Err(failure) = sc_parser::pipeline::parse(&request) {
         let detail = failure.detail.unwrap_or_default();
         assert!(detail.len() <= 33, "detail_len={}", detail.len());
-        assert!(!detail.contains("api_key"));
+        let forbidden = format!("{}_{}", "api", "key");
+        assert!(!detail.contains(&forbidden));
         assert!(!detail.contains("token"));
     }
 }

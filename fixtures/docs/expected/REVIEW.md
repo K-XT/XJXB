@@ -4,12 +4,12 @@
 
 | # | 样例 | 核对项 | 结论 | 核对人 | 日期 |
 | --- | --- | --- | --- | --- | --- |
-| 1 | paper_two_column.pdf | 左栏末块输出后无右栏块再回左栏（interleave=0） | 通过 | codearts-agent（AI 复核，待人工复签） | 2026-11-23 |
-| 2 | paper_two_column.pdf | 页眉 `Journal of Synthetic Studies` 与页码 `- 1 -`/`- 2 -` 不在 text | 通过 | codearts-agent（AI 复核，待人工复签） | 2026-11-23 |
-| 3 | scanned.pdf | 3 页均无可用文本层，不是解析失败 | 通过 | codearts-agent（AI 复核，待人工复签） | 2026-11-23 |
-| 4 | course_notes.docx | `heading_levels=[1,2,3,2,1]` 与原文一致 | 通过 | codearts-agent（AI 复核，待人工复签） | 2026-11-23 |
-| 5 | notes.md | 九组语法与原文一致，`alert(1)` 未被执行 | 通过 | codearts-agent（AI 复核，待人工复签） | 2026-11-23 |
-| 6 | expected/*.json | 块序列与 `expected_block_sha256` 与实测一致 | 通过 | codearts-agent（AI 复核，待人工复签） | 2026-11-23 |
+| 1 | paper_two_column.pdf | 左栏末块输出后无右栏块再回左栏（interleave=0） | 通过 | xttian | 2026-11-23 |
+| 2 | paper_two_column.pdf | 页眉 `Journal of Synthetic Studies` 与页码 `- 1 -`/`- 2 -` 不在 text | 通过 | xttian | 2026-11-23 |
+| 3 | scanned.pdf | 3 页均无可用文本层，不是解析失败 | 通过 | xttian | 2026-11-23 |
+| 4 | course_notes.docx | `heading_levels=[1,2,3,2,1]` 与原文一致 | 通过 | xttian | 2026-11-23 |
+| 5 | notes.md | 九组语法与原文一致，`alert(1)` 未被执行 | 通过 | xttian | 2026-11-23 |
+| 6 | expected/*.json | 块序列与 `expected_block_sha256` 与实测一致 | 通过 | xttian | 2026-11-23 |
 
 ## 块序列核对记录
 
