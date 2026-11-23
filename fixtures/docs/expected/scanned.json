@@ -1,0 +1,23 @@
+{
+  "format": "pdf",
+  "page_count": 3,
+  "scan": {
+    "needs_ocr": true,
+    "scanned_page_count": 3,
+    "text_layer_chars": 0,
+    "unmapped_glyph_count": 0
+  },
+  "metadata": {
+    "title": null,
+    "byline": null,
+    "published_at": null,
+    "language": null
+  },
+  "block_kinds": [],
+  "block_count": 0,
+  "order_anchors": [],
+  "must_exclude": [],
+  "heading_levels": [],
+  "list_ordered": [],
+  "expected_block_sha256": "d62ea5fbc5bce68528740550baf7f87ccd7551b40a1bf1e2953e42e578aea5e1"
+}

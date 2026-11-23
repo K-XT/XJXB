@@ -1,0 +1,41 @@
+{
+  "format": "pdf",
+  "page_count": 2,
+  "scan": {
+    "needs_ocr": false,
+    "scanned_page_count": 0,
+    "text_layer_chars": 943,
+    "unmapped_glyph_count": 0
+  },
+  "metadata": {
+    "title": "paper_two_column",
+    "byline": null,
+    "published_at": null,
+    "language": "und"
+  },
+  "block_kinds": [
+    "paragraph",
+    "paragraph",
+    "paragraph",
+    "paragraph",
+    "paragraph",
+    "paragraph",
+    "paragraph",
+    "paragraph",
+    "paragraph"
+  ],
+  "block_count": 9,
+  "order_anchors": [
+    "Left paragraph 1 line 1",
+    "Right paragraph 1 line 1",
+    "Continuing paragraph 2 line 1"
+  ],
+  "must_exclude": [
+    "Journal of Synthetic Studies",
+    "- 1 -",
+    "- 2 -"
+  ],
+  "heading_levels": [],
+  "list_ordered": [],
+  "expected_block_sha256": "2b69e89b6e1cedc8be2817732861acc704ac7111f32a0d59bbd03b11b19fb4bc"
+}

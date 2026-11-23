@@ -1,0 +1,46 @@
+{
+  "format": "docx",
+  "page_count": 0,
+  "scan": null,
+  "metadata": {
+    "title": "课程笔记：增长模型",
+    "byline": "xttian",
+    "published_at": "2024-10-01T09:00:00Z",
+    "language": "zh-CN"
+  },
+  "block_kinds": [
+    "heading",
+    "heading",
+    "heading",
+    "heading",
+    "heading",
+    "list_item",
+    "list_item",
+    "list_item",
+    "table_row",
+    "table_row",
+    "table_row",
+    "paragraph",
+    "paragraph",
+    "paragraph",
+    "footnote",
+    "footnote"
+  ],
+  "block_count": 16,
+  "order_anchors": [
+    "课程笔记总览",
+    "增长模型",
+    "结论",
+    "有序列表第一项",
+    "r1c1",
+    "第一条脚注定义"
+  ],
+  "must_exclude": [
+    "删除修订文本",
+    "隐藏文本",
+    "logo"
+  ],
+  "heading_levels": [1, 2, 3, 2, 1],
+  "list_ordered": [true, true, false],
+  "expected_block_sha256": "0acb20bab0362ace994c98d14a728187f8b8130be3408cbb531aed8e56b3f826"
+}
