@@ -2,6 +2,7 @@
 //! 统计：十项可复算计数、剥离记录 2000 上限、告警 200 上限与 `truncated`。
 
 use crate::api::{MetadataSources, Stats, StripReason, StripRecord, Warning, WarningCode};
+use crate::api_documents::OutputFormat;
 
 /// 剥离记录上限。
 pub(crate) const STRIP_CAP: usize = 2_000;
@@ -103,6 +104,10 @@ pub(crate) fn build_stats(
         truncated: strip_log.truncated,
         metadata_sources,
         strips: strip_log.records.clone(),
+        format: OutputFormat::Html,
+        page_count: 0,
+        scan: None,
+        docx_uncompressed_bytes: None,
     }
 }
 

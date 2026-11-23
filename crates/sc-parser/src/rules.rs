@@ -212,7 +212,55 @@ pub const GATE_THRESHOLDS: GateThresholds = GateThresholds {
 pub const PUNCT_SET: &[char] = &['。', '！', '？', '.', '!', '?', '；', ';'];
 
 /// 装饰性替代文本词。
-pub const DECORATIVE_ALT: &[&str] = &["logo", "icon", "avatar", "banner", "decoration"];
+pub const DECORATIVE_ALT: &[&str] = &[
+    "logo",
+    "icon",
+    "avatar",
+    "banner",
+    "decoration",
+    "image",
+    "photo",
+    "picture",
+    "graphic",
+    "图片",
+    "配图",
+];
+
+/// 文档格式阈值（只读；`ParseOptions` 的默认值来源）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DocLimits {
+    /// PDF 最大页数。
+    pub max_pdf_pages: usize,
+    /// 单页最大字符数。
+    pub max_chars_per_page: usize,
+    /// 判定扫描件的最小每页文本层字符数。
+    pub min_text_layer_chars_per_page: usize,
+    /// 判定扫描件的最小文本覆盖率（万分比）。
+    pub min_text_coverage: u16,
+    /// DOCX 解压后最大字节数。
+    pub max_docx_uncompressed_bytes: u64,
+    /// DOCX 最大压缩比。
+    pub max_docx_compression_ratio: u16,
+    /// DOCX 最大条目数。
+    pub max_docx_entries: usize,
+}
+
+/// 文档格式阈值默认值。
+pub const DOC_LIMITS: DocLimits = DocLimits {
+    max_pdf_pages: 500,
+    max_chars_per_page: 200_000,
+    min_text_layer_chars_per_page: 20,
+    min_text_coverage: 2,
+    max_docx_uncompressed_bytes: 67_108_864,
+    max_docx_compression_ratio: 100,
+    max_docx_entries: 10_000,
+};
+
+/// 扫描件判定的万分比上界。
+pub const COVERAGE_BP_SCALE: u32 = 10_000;
+
+/// 页码形态前缀。
+pub const PAGE_NUMBER_FORMS: &[&str] = &["第 ", "Page "];
 
 /// 需识别的命名实体名（不含 `&` 与 `;`）。
 pub const ENTITY_NAMES: &[&str] = &[

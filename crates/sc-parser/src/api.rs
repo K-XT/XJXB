@@ -1,5 +1,7 @@
 //! 公共契约：请求、选项、结果、失败、块模型与观察者端口。
 
+use crate::api_documents::{OutputFormat, ScanStats};
+
 /// 一次解析请求；`html_bytes` 借用调用方内存。
 #[derive(Debug, Clone)]
 pub struct ParseRequest<'a> {
@@ -40,6 +42,24 @@ pub struct ParseOptions {
     pub store_raw: bool,
     /// 参考年份。
     pub reference_year: Option<u16>,
+    /// PDF 最大页数（1..=2_000）。
+    pub max_pdf_pages: usize,
+    /// 单页最大字符数（1..=1_000_000）。
+    pub max_chars_per_page: usize,
+    /// 判定扫描件的最小每页文本层字符数（0..=10_000）。
+    pub min_text_layer_chars_per_page: usize,
+    /// 判定扫描件的最小文本覆盖率（万分比，0..=10_000）。
+    pub min_text_coverage: u16,
+    /// DOCX 解压后最大字节数（1..=268_435_456）。
+    pub max_docx_uncompressed_bytes: u64,
+    /// DOCX 最大压缩比（1..=1_000）。
+    pub max_docx_compression_ratio: u16,
+    /// DOCX 最大条目数（1..=100_000）。
+    pub max_docx_entries: usize,
+    /// 是否解析 Markdown front matter；本轮固定按 `false` 处理。
+    pub enable_md_front_matter: bool,
+    /// 格式提示（文件名/声明），长度 ≤255；不参与魔数判定。
+    pub format_hint: Option<String>,
 }
 
 impl Default for ParseOptions {
@@ -57,6 +77,15 @@ impl Default for ParseOptions {
             keep_footnotes: true,
             store_raw: false,
             reference_year: None,
+            max_pdf_pages: 500,
+            max_chars_per_page: 200_000,
+            min_text_layer_chars_per_page: 20,
+            min_text_coverage: 2,
+            max_docx_uncompressed_bytes: 67_108_864,
+            max_docx_compression_ratio: 100,
+            max_docx_entries: 10_000,
+            enable_md_front_matter: false,
+            format_hint: None,
         }
     }
 }
@@ -92,6 +121,32 @@ impl ParseOptions {
             && !(1970..=9999).contains(&year)
         {
             return Err("reference_year");
+        }
+        if !(1..=2_000).contains(&self.max_pdf_pages) {
+            return Err("max_pdf_pages");
+        }
+        if !(1..=1_000_000).contains(&self.max_chars_per_page) {
+            return Err("max_chars_per_page");
+        }
+        if self.min_text_layer_chars_per_page > 10_000 {
+            return Err("min_text_layer_chars_per_page");
+        }
+        if self.min_text_coverage > 10_000 {
+            return Err("min_text_coverage");
+        }
+        if !(1..=268_435_456).contains(&self.max_docx_uncompressed_bytes) {
+            return Err("max_docx_uncompressed_bytes");
+        }
+        if !(1..=1_000).contains(&self.max_docx_compression_ratio) {
+            return Err("max_docx_compression_ratio");
+        }
+        if !(1..=100_000).contains(&self.max_docx_entries) {
+            return Err("max_docx_entries");
+        }
+        if let Some(hint) = self.format_hint.as_ref()
+            && hint.len() > 255
+        {
+            return Err("format_hint");
         }
         Ok(())
     }
@@ -238,6 +293,14 @@ pub struct Stats {
     pub metadata_sources: MetadataSources,
     /// 剥离记录（≤2000）。
     pub strips: Vec<StripRecord>,
+    /// 输出格式。
+    pub format: OutputFormat,
+    /// PDF 页数；非 PDF 为 0。
+    pub page_count: usize,
+    /// 扫描件统计；非 PDF 为 `None`。
+    pub scan: Option<ScanStats>,
+    /// DOCX 实际解压字节数；非 DOCX 为 `None`。
+    pub docx_uncompressed_bytes: Option<u64>,
 }
 
 /// 失败时的部分统计。
@@ -302,6 +365,30 @@ pub enum WarningCode {
     TableRowNoise,
     /// 脚注被丢弃。
     FootnotesDropped,
+    /// 魔数与 `content_type` 声明冲突。
+    FormatDeclarationMismatch,
+    /// 不支持的格式（`.doc`/RTF/ODT/EPUB/未知）。
+    UnsupportedFormat,
+    /// 加密且空用户密码不可解密。
+    EncryptedDocument,
+    /// 损坏、截断或缺件。
+    CorruptDocument,
+    /// 无页/全空且无图像。
+    EmptyDocument,
+    /// 扫描件信号。
+    ScannedPdf,
+    /// 未映射字形。
+    UnmappedGlyph,
+    /// 页眉被剥离。
+    RunningHeader,
+    /// 页脚被剥离。
+    RunningFooter,
+    /// 页码被剥离。
+    PageNumber,
+    /// Markdown 未闭合围栏。
+    UnclosedFence,
+    /// 表格列数不一致。
+    TableColumnMismatch,
     /// 告警聚合桶。
     Other,
 }
@@ -386,6 +473,16 @@ pub enum StripReason {
     AuthorBio,
     /// 隐藏元素。
     Hidden,
+    /// 页眉。
+    RunningHeader,
+    /// 页脚。
+    RunningFooter,
+    /// 页码。
+    PageNumber,
+    /// 删除修订。
+    RevisionDeleted,
+    /// 隐藏文本。
+    HiddenText,
 }
 
 /// 解析阶段。

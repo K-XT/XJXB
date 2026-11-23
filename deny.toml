@@ -4,6 +4,12 @@
 [advisories]
 version = 2
 yanked = "warn"
+ignore = [
+  { id = "RUSTSEC-2026-0194", reason = "quick-xml 0.37.5 重复属性检查 O(N^2)；实现只用 Reader 且禁用 with_checks，另限属性数<=256、起始标签<=64KiB" },
+  { id = "RUSTSEC-2026-0195", reason = "quick-xml 0.37.5 NsReader 无界分配；实现禁止使用 NsReader，仅用 Reader" },
+  { id = "RUSTSEC-2026-0414", reason = "pulldown-cmark 0.13.0 wikilink 事件指数增长；实现固定 Options::empty()，禁止 ENABLE_WIKILINKS 与 Options::all()" },
+  { id = "RUSTSEC-2026-0433", reason = "pulldown-cmark 0.13.0 嵌套 image wikilink O(N^2)；同上，wikilink 功能不启用" },
+]
 
 [licenses]
 version = 2

@@ -8,7 +8,9 @@ use crate::internal::blocks::{self, BlockInput};
 use crate::internal::candidate::{self, Candidate};
 use crate::internal::confidence;
 use crate::internal::decode;
+use crate::internal::documents;
 use crate::internal::dom::{self, Dom};
+use crate::internal::format::{self, FormatDecision};
 use crate::internal::metadata::{self, MetadataInput};
 use crate::internal::precheck;
 use crate::internal::signature;
@@ -41,6 +43,20 @@ pub fn parse(request: &ParseRequest<'_>) -> ParseOutcome {
 pub fn parse_observed(request: &ParseRequest<'_>, observer: &dyn ParseObserver) -> ParseOutcome {
     if let Err(field) = request.options.validate() {
         return fail(FailureCode::InvalidOption, Some(field));
+    }
+    if request.html_bytes.len() > request.options.max_input_bytes {
+        return fail(FailureCode::TooLarge, Some("input_bytes"));
+    }
+
+    let dispatch = format::dispatch(request.html_bytes, &request.options, request.content_type);
+    if dispatch.decision != FormatDecision::Html {
+        return documents::parse_document(
+            request.html_bytes,
+            dispatch,
+            &request.options,
+            request.content_type,
+            request.url,
+        );
     }
 
     let decoded = match decode::decode(request.html_bytes, &request.options, request.content_type) {

@@ -114,6 +114,11 @@ fn reason_name(reason: StripReason) -> &'static str {
         StripReason::LinkDensity => "link_density",
         StripReason::AuthorBio => "author_bio",
         StripReason::Hidden => "hidden",
+        StripReason::RunningHeader => "running_header",
+        StripReason::RunningFooter => "running_footer",
+        StripReason::PageNumber => "page_number",
+        StripReason::RevisionDeleted => "revision_deleted",
+        StripReason::HiddenText => "hidden_text",
     }
 }
 

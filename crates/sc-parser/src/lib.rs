@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod api;
+pub mod api_documents;
 mod internal;
 pub mod pipeline;
 mod rules;
