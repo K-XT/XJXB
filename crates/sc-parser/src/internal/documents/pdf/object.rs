@@ -439,9 +439,14 @@ fn parse_object_at(bytes: &[u8], offset: usize) -> Result<PdfValue, LexError> {
         while matches!(bytes.get(start), Some(b'\r') | Some(b'\n')) {
             start += 1;
         }
-        let end = find_subslice(bytes, b"endstream", start).ok_or(LexError::Truncated)?;
+        let (end, next) = stream_declared_end(bytes, start, dict)
+            .or_else(|| {
+                let end = find_subslice(bytes, b"endstream", start)?;
+                Some((end, end + b"endstream".len()))
+            })
+            .ok_or(LexError::Truncated)?;
         let data = bytes.get(start..end).ok_or(LexError::Truncated)?.to_vec();
-        parser.seek(end + b"endstream".len());
+        parser.seek(next);
         value = PdfValue::Stream {
             dict: dict.clone(),
             data,
@@ -458,6 +463,23 @@ fn integer(token: Token) -> Result<i64, LexError> {
         Token::Integer(value) => Ok(value),
         _ => Err(LexError::Invalid),
     }
+}
+
+/// 优先用 `/Length` 精确定位流数据末尾；返回 `(数据末尾, endstream 之后)`。
+fn stream_declared_end(bytes: &[u8], start: usize, dict: &PdfDict) -> Option<(usize, usize)> {
+    let Some(PdfValue::Integer(length)) = dict.get("Length") else {
+        return None;
+    };
+    if *length < 0 {
+        return None;
+    }
+    let end = start.checked_add(*length as usize)?;
+    let mut cursor = end;
+    while matches!(bytes.get(cursor), Some(b'\r') | Some(b'\n')) {
+        cursor += 1;
+    }
+    let after = cursor.checked_add(b"endstream".len())?;
+    (bytes.get(cursor..after)? == b"endstream").then_some((end, after))
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8], start: usize) -> Option<usize> {

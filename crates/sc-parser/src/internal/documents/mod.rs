@@ -12,7 +12,7 @@ pub(crate) mod zip;
 #[allow(unused_imports)]
 pub(crate) use emit::BlockDraft;
 
-use crate::api::{FailureCode, ParseFailure, ParseOptions, ParseOutcome};
+use crate::api::{FailureCode, ParseFailure, ParseOptions, ParseOutcome, Warning, WarningCode};
 use crate::internal::format::{Dispatch, FormatDecision};
 
 /// 文档分支入口：失败时只返回 `ParseFailure`，不构造部分正文。
@@ -20,14 +20,15 @@ pub(crate) fn parse_document(
     bytes: &[u8],
     dispatch: Dispatch,
     options: &ParseOptions,
-    content_type: Option<&str>,
-    url: Option<&str>,
+    _content_type: Option<&str>,
+    _url: Option<&str>,
 ) -> ParseOutcome {
-    let _ = (options, content_type, url);
-    match dispatch.decision {
+    let outcome = match dispatch.decision {
         FormatDecision::Empty => fail(FailureCode::EmptyInput, None),
         FormatDecision::Unknown => {
-            if std::str::from_utf8(bytes).is_err() {
+            if bytes.starts_with(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") {
+                fail(FailureCode::NoContent, Some("ole_container"))
+            } else if std::str::from_utf8(bytes).is_err() {
                 fail(FailureCode::InvalidEncoding, None)
             } else {
                 fail(FailureCode::NoContent, Some("unsupported_format"))
@@ -40,6 +41,20 @@ pub(crate) fn parse_document(
             Err(_) => fail(FailureCode::InvalidEncoding, None),
         },
         FormatDecision::Html => fail(FailureCode::NoContent, Some("internal_dispatch")),
+    };
+    if !dispatch.declaration_mismatch {
+        return outcome;
+    }
+    match outcome {
+        ParseOutcome::Ok(mut document) => {
+            document.warnings.push(Warning {
+                code: WarningCode::FormatDeclarationMismatch,
+                detail: None,
+                count: 1,
+            });
+            ParseOutcome::Ok(document)
+        }
+        failure => failure,
     }
 }
 

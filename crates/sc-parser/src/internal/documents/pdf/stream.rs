@@ -582,7 +582,7 @@ fn hardened_hash(salt: &[u8], user_key: &[u8]) -> Result<Vec<u8>, StreamError> {
             break;
         }
     }
-    Ok(key)
+    Ok(key.get(..32).ok_or(StreamError::Invalid)?.to_vec())
 }
 
 /// 校验 R6 空用户密码并解出文件密钥（算法 2.B）。
@@ -592,11 +592,30 @@ pub(crate) fn derive_key_r6(user: &[u8], encrypted_key: &[u8]) -> Result<Vec<u8>
     }
     let validation_salt = user.get(32..40).ok_or(StreamError::Invalid)?;
     let key_salt = user.get(40..48).ok_or(StreamError::Invalid)?;
-    if !constant_time_eq(&hardened_hash(validation_salt, user)?, &user[..32]) {
+    let mut probe = user.get(..48).ok_or(StreamError::Invalid)?.to_vec();
+    probe[..32].fill(0);
+    if !constant_time_eq(&hardened_hash(validation_salt, &probe)?, &user[..32]) {
         return Err(StreamError::Invalid);
     }
     let intermediate = hardened_hash(key_salt, user)?;
     aes_cbc_decrypt_raw(&intermediate, encrypted_key, &[0u8; 16])
+}
+
+/// 生成 R6 的 `/U` 与 `/UE`（仅 fixture 生成使用，复用 hardened hash）。
+pub(crate) fn r6_material(file_key: &[u8]) -> Result<(Vec<u8>, Vec<u8>), StreamError> {
+    if file_key.len() != 32 {
+        return Err(StreamError::Invalid);
+    }
+    let validation = [1u8, 2, 3, 4, 5, 6, 7, 8];
+    let key_salt = [9u8, 10, 11, 12, 13, 14, 15, 16];
+    let mut user = [0u8; 48];
+    user[32..40].copy_from_slice(&validation);
+    user[40..48].copy_from_slice(&key_salt);
+    let hash = hardened_hash(&validation, &user)?;
+    user[..32].copy_from_slice(hash.get(..32).ok_or(StreamError::Invalid)?);
+    let intermediate = hardened_hash(&key_salt, &user)?;
+    let encrypted = aes_cbc_encrypt_raw(&intermediate, file_key, &[0u8; 16])?;
+    Ok((user.to_vec(), encrypted))
 }
 
 /// 加密方法。

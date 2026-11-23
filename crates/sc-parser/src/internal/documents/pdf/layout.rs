@@ -44,6 +44,7 @@ pub(crate) fn build(runs: &[GlyphRun], page_count: usize) -> Layout {
     let (mut strips, kept) = strip_running(&lines, page_count);
     let mut blocks = build_blocks(&kept);
     merge_cross_page(&mut blocks);
+
     strips.sort_by_key(|record| (record.path_summary.clone(), record.reason as u8));
     Layout { blocks, strips }
 }
@@ -214,8 +215,13 @@ fn build_blocks(lines: &[Line]) -> Vec<BlockDraft> {
             }
             left_lines.sort_by_key(|line| -line.y);
             right_lines.sort_by_key(|line| -line.y);
-            blocks.extend(blocks_from_lines(&left_lines, page));
-            blocks.extend(blocks_from_lines(&right_lines, page));
+            let full_blocks = blocks_from_lines(&full, page);
+            let left_blocks = blocks_from_lines(&left_lines, page);
+            let right_blocks = blocks_from_lines(&right_lines, page);
+
+            blocks.extend(full_blocks);
+            blocks.extend(left_blocks);
+            blocks.extend(right_blocks);
         } else {
             blocks.extend(blocks_from_lines(&page_lines, page));
         }
@@ -258,6 +264,7 @@ fn columns(lines: &[Line]) -> Option<(i64, i64)> {
         .iter()
         .filter(|line| line.x0 > best.2 as i64 * PER_MILLE / COLUMN_BINS as i64)
         .count();
+
     if width >= PER_MILLE * 4 / 100
         && left * 100 >= lines.len() * 35
         && right * 100 >= lines.len() * 35

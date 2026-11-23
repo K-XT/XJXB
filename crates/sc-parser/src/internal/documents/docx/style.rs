@@ -55,26 +55,18 @@ impl Styles {
     }
 
     /// 标题层级；`None` 表示普通段落（不猜加粗大字）。
-    pub(crate) fn heading(&self, style_id: Option<&str>, ilvl: Option<u8>) -> Option<u8> {
-        if let Some(style_id) = style_id {
-            if let Some(name) = self.names.get(style_id)
-                && let Some(level) = parse_heading_name(name)
-            {
-                return Some(level.clamp(1, 6));
-            }
-            if let Some(level) = self.outline.get(style_id) {
-                return Some((level + 1).clamp(1, 6));
-            }
-            if self.numbered.contains(style_id)
-                && let Some(ilvl) = ilvl
-            {
-                return Some((ilvl + 1).clamp(1, 6));
-            }
+    ///
+    /// `ilvl` 是列表缩进级，不是标题级：带 `numPr` 的段落由调用方走列表分支。
+    pub(crate) fn heading(&self, style_id: Option<&str>, _ilvl: Option<u8>) -> Option<u8> {
+        let style_id = style_id?;
+        if let Some(name) = self.names.get(style_id)
+            && let Some(level) = parse_heading_name(name)
+        {
+            return Some(level.clamp(1, 6));
         }
-        if let Some(ilvl) = ilvl {
-            return Some((ilvl + 1).clamp(1, 6));
-        }
-        None
+        self.outline
+            .get(style_id)
+            .map(|level| (level + 1).clamp(1, 6))
     }
 
     /// 列表是否有序。

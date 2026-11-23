@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+fixture-gen = []
+
 [dependencies]
 sc-core = { workspace = true }
 scraper = "=0.29.0"

@@ -30,7 +30,7 @@ pub(crate) fn parse(bytes: &[u8], options: &ParseOptions, hint: Option<&str>) ->
         Err(error) => return map_zip(error),
     };
     if !archive.contains("[Content_Types].xml") || !archive.contains("word/document.xml") {
-        return fail(FailureCode::NoContent, Some("missing_document"));
+        return fail(FailureCode::NoContent, Some("corrupt"));
     }
     let mut running = 0u64;
     let document_bytes = match archive.read(bytes, "word/document.xml", &mut running, options) {

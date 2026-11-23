@@ -7,6 +7,8 @@
 
 pub mod api;
 pub mod api_documents;
+#[cfg(feature = "fixture-gen")]
+pub mod fixture_gen;
 mod internal;
 pub mod pipeline;
 mod rules;

@@ -35,6 +35,8 @@ pub(crate) struct ContentResult {
     pub(crate) runs: Vec<GlyphRun>,
     /// 未映射字形数。
     pub(crate) unmapped: usize,
+    /// 内容流被 `max_chars_per_page` 截断。
+    pub(crate) truncated: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -53,6 +55,7 @@ pub(crate) fn extract(
 ) -> ContentResult {
     let fonts = load_fonts(document, page.resources.as_ref());
     let mut bytes = Vec::new();
+    let mut truncated = false;
     for content in &page.contents {
         let Some(value) = document.resolve(content) else {
             continue;
@@ -62,6 +65,7 @@ pub(crate) fn extract(
             if let Ok(mut decoded) = decode_filters(data, &filters) {
                 if decoded.len() > options.max_chars_per_page {
                     decoded.truncate(options.max_chars_per_page);
+                    truncated = true;
                 }
                 bytes.extend_from_slice(&decoded);
                 bytes.push(b'\n');
@@ -195,6 +199,7 @@ pub(crate) fn extract(
             _ => {}
         }
     }
+    result.truncated = truncated;
     result
 }
 

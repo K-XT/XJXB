@@ -57,27 +57,27 @@ pub(crate) fn dispatch(
     }
 
     if head.starts_with(b"PK\x03\x04") {
-        let has_content_types = contains(head, b"[Content_Types].xml");
-        let has_document = contains(head, b"word/document.xml");
-        if has_content_types && has_document {
-            let mismatch = !(declared.is_empty()
-                || declared.contains("docx")
-                || declared.contains("officedocument"))
-                || (!hint_lower.is_empty() && !hint_lower.ends_with(".docx"));
-            return Dispatch {
-                decision: FormatDecision::Docx,
-                declaration_mismatch: mismatch,
-            };
-        }
+        let mismatch = !(declared.is_empty()
+            || declared.contains("docx")
+            || declared.contains("officedocument"))
+            || (!hint_lower.is_empty() && !hint_lower.ends_with(".docx"));
         return Dispatch {
-            decision: FormatDecision::Unknown,
-            declaration_mismatch: false,
+            decision: FormatDecision::Docx,
+            declaration_mismatch: mismatch,
         };
     }
 
     if head.starts_with(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") {
         return Dispatch {
             decision: FormatDecision::Unknown,
+            declaration_mismatch: false,
+        };
+    }
+
+    let declared_markdown = declared.contains("markdown") || hint_lower.ends_with(".md");
+    if declared_markdown {
+        return Dispatch {
+            decision: FormatDecision::Markdown,
             declaration_mismatch: false,
         };
     }
@@ -97,8 +97,7 @@ pub(crate) fn dispatch(
             declaration_mismatch: false,
         };
     };
-    let declared_markdown = declared.contains("markdown") || hint_lower.ends_with(".md");
-    if declared_markdown || looks_like_markdown(text) {
+    if looks_like_markdown(text) {
         return Dispatch {
             decision: FormatDecision::Markdown,
             declaration_mismatch: false,

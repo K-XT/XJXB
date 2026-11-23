@@ -35,10 +35,15 @@ pub(crate) fn parse(bytes: &[u8], options: &ParseOptions, hint: Option<&str>) ->
 
     let mut runs = Vec::new();
     let mut unmapped = 0usize;
+    let mut truncated = false;
     for page in &pages {
         let result = content::extract(&document, page, options);
         runs.extend(result.runs);
         unmapped += result.unmapped;
+        truncated |= result.truncated;
+    }
+    if truncated {
+        return fail(FailureCode::TooLarge, Some("page_chars"));
     }
     let layout = layout::build(&runs, pages.len());
     let strips = layout.strips;
@@ -140,7 +145,7 @@ fn map_error(error: PdfError) -> ParseOutcome {
     match error {
         PdfError::Encrypted => fail(FailureCode::NoContent, Some("encrypted")),
         PdfError::Corrupt => fail(FailureCode::NoContent, Some("corrupt")),
-        PdfError::TooLarge => fail(FailureCode::TooLarge, None),
+        PdfError::TooLarge => fail(FailureCode::TooLarge, Some("page_count")),
         PdfError::TooDeep => fail(FailureCode::TooDeep, Some("depth")),
     }
 }
