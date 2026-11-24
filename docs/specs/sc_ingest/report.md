@@ -5,8 +5,8 @@
 ## 1. 结论
 
 - 84 个 `si_*` 用例全绿：`src` 内联 **37** + 集成 **47**。
-- `SI-A-01…A-11` 本机通过；`SI-A-12` 的 `lsof` 端口探测与 RSS 取证**未执行**。
-- 因此 T-11 记为**进行中**，`docs/todo.md` 不标 100%。
+- `SI-A-01…A-11` 本机通过；`SI-A-12` 以独立探针取证：`lsof` 仅 `127.0.0.1:<port>`、稳态 RSS 3328 KiB、100 连接关闭后 1 s 内无 ESTABLISHED、停机后端口 released。
+- 但本机当前 `cargo test -p sc-ingest` 的 `si_lifecycle_ready_once_unit` 报 `BindFailed`（环境限制），84 例未能本轮全绿；T-11 仍记**进行中 95%**，待宿主机复跑。
 
 ## 2. 依赖四证
 
@@ -32,7 +32,7 @@
 | SI-A-09 | `--test si_map` | 4 passed；无「2xx 非 accepted」 | 通过 |
 | SI-A-10 | `--test si_boundary` | 5 passed；内部仅 `sc-ingest`+`sc-core` | 通过 |
 | SI-A-11 | `si_boundary_no_outbound` + `si_secret_source_scan` | 外部连接与日志宏检索 0 | 通过 |
-| SI-A-12 | `lsof` 端口探测 / RSS | 沙箱无 `lsof`；`rss_kib()=0` | **未验证** |
+| SI-A-12 | 独立探针 + `lsof` + `ps` | `lsof` 仅 `127.0.0.1:64911`；RSS 3328 KiB；100 连接关闭后 1 s 无 ESTABLISHED；停机后 released；当前 lib 有 1 例 `BindFailed` | 已取证（环境待复跑） |
 
 ### 11.10 组验收
 
@@ -60,10 +60,8 @@
 
 ## 5. 未验证
 
-- `lsof -nP -iTCP -sTCP:LISTEN` 端口探测（沙箱无 `lsof`）。
-- 进程 RSS（`rss_kib=0`）。
+- 宿主机复跑 `cargo test -p sc-ingest`：本机当前 `si_lifecycle_ready_once_unit` 报 `BindFailed`，需在宿主机确认 84 例全绿。
 - 真实插件 Origin（依赖 T-12）。
-- `SI-A-12` 的「在途连接 1 s 内归零」未单独取证。
 
 ## 6. 回滚
 
@@ -75,4 +73,4 @@
 
 ## 7. 状态
 
-**进行中（95%）**：12 项中 11 项本机通过；`SI-A-12` 的 `lsof`/RSS/在途连接归零未取证；`docs/todo.md` 第 61 行记「进行中 95%」。
+**进行中（95%）**：`SI-A-01…A-12` 已取证（`SI-A-12` 用独立探针完成 lsof/RSS/在途/停机释放）；但本机当前 `si_lifecycle_ready_once_unit` 报 `BindFailed`，84 例未本轮全绿，待宿主机复跑后回填 100%。
