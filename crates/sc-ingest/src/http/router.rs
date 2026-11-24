@@ -27,12 +27,18 @@ pub(crate) struct Context {
 
 fn reject(code: RejectCode) -> Response {
     let status = code.status().unwrap_or(500);
-    (
+    let mut response = (
         StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
         [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
         code.body(&[]),
     )
-        .into_response()
+        .into_response();
+    if code == RejectCode::MethodNotAllowed {
+        response
+            .headers_mut()
+            .insert(header::ALLOW, axum::http::HeaderValue::from_static("POST"));
+    }
+    response
 }
 
 /// 10 s 计时起点 = handler 入口（U-06），不覆盖读头阶段。
@@ -88,29 +94,26 @@ pub(crate) async fn dispatch(context: Arc<Context>, request: Request) -> Respons
         return reject(code);
     }
 
-    let bytes = match to_bytes(body, context.config.max_body_bytes).await {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            let code = classify_body_error(true);
+    let read = with_timeout(context.config.request_timeout_ms, async {
+        match to_bytes(body, context.config.max_body_bytes).await {
+            Ok(bytes) => Ok(bytes),
+            Err(_) => Err(classify_body_error(true)),
+        }
+    })
+    .await;
+    let bytes = match read {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(code)) | Err(code) => {
             record_reject(&context.state, code);
             return reject(code);
         }
     };
 
-    let payload = match with_timeout(
-        context.config.request_timeout_ms,
-        std::future::ready(parse_payload(&bytes)),
-    )
-    .await
-    {
-        Ok(Ok(payload)) => payload,
-        Ok(Err(_error)) => {
+    let payload = match parse_payload(&bytes) {
+        Ok(payload) => payload,
+        Err(_error) => {
             record_reject(&context.state, RejectCode::InvalidPayload);
             return reject(RejectCode::InvalidPayload);
-        }
-        Err(code) => {
-            record_reject(&context.state, code);
-            return reject(code);
         }
     };
 

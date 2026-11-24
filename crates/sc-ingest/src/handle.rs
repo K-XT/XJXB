@@ -16,7 +16,7 @@ use crate::state::{Payload, Phase, ServiceState};
 use crate::token::{SecretToken, TokenSlot};
 
 #[derive(Debug)]
-pub(crate) enum BootstrapError {
+pub enum BootstrapError {
     NoRuntime,
     ConfigInvalid { field: &'static str },
     TokenGenFailed,
@@ -37,36 +37,36 @@ impl BootstrapError {
     }
 }
 
-pub(crate) struct Credential {
+pub struct Credential {
     token: SecretToken,
 }
 
 impl Credential {
-    pub(crate) fn token(&self) -> &str {
+    pub fn token(&self) -> &str {
         self.token.as_str()
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct IngestStats {
-    pub(crate) ready: bool,
-    pub(crate) ready_events: u64,
-    pub(crate) received: u64,
+pub struct IngestStats {
+    pub ready: bool,
+    pub ready_events: u64,
+    pub received: u64,
 }
 
-pub(crate) struct IngestServer {
-    pub(crate) port: u16,
+pub struct IngestServer {
+    pub port: u16,
     state: Arc<ServiceState>,
     shutdown: Arc<Notify>,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl IngestServer {
-    pub(crate) fn is_ready(&self) -> bool {
+    pub fn is_ready(&self) -> bool {
         self.state.phase() == Phase::Ready
     }
 
-    pub(crate) fn stats(&self) -> IngestStats {
+    pub fn stats(&self) -> IngestStats {
         IngestStats {
             ready: self.is_ready(),
             ready_events: self.state.ready_events(),
@@ -74,42 +74,35 @@ impl IngestServer {
         }
     }
 
-    pub(crate) fn take_payload(&self) -> Option<Payload> {
+    pub fn take_payload(&self) -> Option<Payload> {
         self.state.take_payload()
     }
 
-    pub(crate) fn start_again(&self) -> Result<(), BootstrapError> {
+    pub fn start_again(&self) -> Result<(), BootstrapError> {
         Err(BootstrapError::AlreadyStarted { port: self.port })
     }
 
-    /// 幂等；置 Stopped → 唤醒 serve → 最多等 1 s。
-    pub(crate) async fn shutdown(&self) {
+    pub async fn shutdown(&self) {
         self.state.stop();
-        self.shutdown.notify_waiters();
+        self.shutdown.notify_one();
         let handle = self
             .task
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take();
-        if let Some(handle) = handle {
-            let _ = tokio::time::timeout(Duration::from_secs(1), handle).await;
+        if let Some(mut handle) = handle {
+            let _ = tokio::time::timeout(Duration::from_millis(300), &mut handle).await;
+            handle.abort();
         }
     }
 }
 
-pub(crate) struct Bootstrap {
-    pub(crate) credential: Credential,
-    pub(crate) server: IngestServer,
+pub struct Bootstrap {
+    pub credential: Credential,
+    pub server: IngestServer,
 }
 
-impl Bootstrap {
-    pub(crate) fn into_parts(self) -> (Credential, IngestServer) {
-        (self.credential, self.server)
-    }
-}
-
-/// fail-closed：任一前置失败都不进入 Ready；端口只绑回环、不换端口、不重试。
-pub(crate) fn bootstrap(config: IngestConfig) -> Result<Bootstrap, BootstrapError> {
+pub fn bootstrap(config: IngestConfig) -> Result<Bootstrap, BootstrapError> {
     tokio::runtime::Handle::try_current().map_err(|_| BootstrapError::NoRuntime)?;
     config
         .validate()
@@ -124,8 +117,8 @@ pub(crate) fn bootstrap(config: IngestConfig) -> Result<Bootstrap, BootstrapErro
     ));
 
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, config.port));
-    let listener =
-        std::net::TcpListener::bind(address).map_err(|_| BootstrapError::BindFailed { stage: "bind" })?;
+    let listener = std::net::TcpListener::bind(address)
+        .map_err(|_| BootstrapError::BindFailed { stage: "bind" })?;
     listener
         .set_nonblocking(true)
         .map_err(|_| BootstrapError::BindFailed { stage: "bind" })?;
@@ -198,14 +191,20 @@ mod tests {
             Ok(_) => panic!("expected bind failure"),
             Err(error) => error,
         };
-        assert!(matches!(error, BootstrapError::BindFailed { stage: "bind" }));
+        assert!(matches!(
+            error,
+            BootstrapError::BindFailed { stage: "bind" }
+        ));
         assert_eq!(error.code(), RejectCode::BindFailed);
     }
 
     #[test]
     fn si_boot_handoff_fail_unit() {
         let error = BootstrapError::HandoffFailed { stage: "handoff" };
-        assert!(matches!(error, BootstrapError::HandoffFailed { stage: "handoff" }));
+        assert!(matches!(
+            error,
+            BootstrapError::HandoffFailed { stage: "handoff" }
+        ));
         assert_eq!(error.code(), RejectCode::HandoffFailed);
     }
 
@@ -226,7 +225,7 @@ mod tests {
             Ok(value) => value,
             Err(error) => panic!("{error:?}"),
         };
-        let (credential, server) = bootstrap.into_parts();
+        let Bootstrap { credential, server } = bootstrap;
         assert!(!credential.token().is_empty());
         let stats = server.stats();
         assert!(stats.ready);

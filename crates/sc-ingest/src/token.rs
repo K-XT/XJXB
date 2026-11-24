@@ -9,7 +9,7 @@ use std::sync::Mutex;
 pub(crate) struct TokenGenFailed;
 
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct SecretToken {
+pub struct SecretToken {
     value: String,
 }
 
@@ -30,7 +30,7 @@ impl SecretToken {
         }
     }
 
-    pub(crate) fn as_str(&self) -> &str {
+    pub fn as_str(&self) -> &str {
         &self.value
     }
 }

@@ -9,15 +9,15 @@ pub(crate) struct ConfigError {
 
 /// 接收服务配置；`bind_addr` 固定回环、无 TTL、无 localhost 别名开关。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct IngestConfig {
-    pub(crate) port: u16,
-    pub(crate) token_length: usize,
-    pub(crate) max_body_bytes: usize,
-    pub(crate) max_header_bytes: usize,
-    pub(crate) request_timeout_ms: u64,
-    pub(crate) max_concurrency: usize,
-    pub(crate) origin_allowlist: Vec<String>,
-    pub(crate) allow_missing_origin: bool,
+pub struct IngestConfig {
+    pub port: u16,
+    pub token_length: usize,
+    pub max_body_bytes: usize,
+    pub max_header_bytes: usize,
+    pub request_timeout_ms: u64,
+    pub max_concurrency: usize,
+    pub origin_allowlist: Vec<String>,
+    pub allow_missing_origin: bool,
 }
 
 impl Default for IngestConfig {

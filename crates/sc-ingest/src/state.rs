@@ -20,9 +20,9 @@ pub(crate) enum Phase {
 
 /// 最近一次成功投递的载荷。
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Payload {
-    pub(crate) url: String,
-    pub(crate) html: String,
+pub struct Payload {
+    pub url: String,
+    pub html: String,
 }
 
 pub(crate) struct ServiceState {
