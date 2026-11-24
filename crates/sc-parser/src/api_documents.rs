@@ -22,6 +22,8 @@ pub enum OutputFormat {
     Docx,
     /// Markdown 文档。
     Markdown,
+    /// 图片（T-13；新增变体按 `CONTRACT_VERSION` 记主版本变更）。
+    Image,
 }
 
 /// 扫描件信号与 PDF 文本层统计；仅 PDF 有值。

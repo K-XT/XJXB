@@ -7,6 +7,7 @@
 
 pub mod api;
 pub mod api_documents;
+pub mod api_image;
 #[cfg(feature = "fixture-gen")]
 pub mod fixture_gen;
 mod internal;

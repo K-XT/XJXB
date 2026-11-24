@@ -4,6 +4,7 @@
 pub(crate) mod confidence;
 pub(crate) mod docx;
 pub(crate) mod emit;
+pub(crate) mod image;
 pub(crate) mod markdown;
 pub(crate) mod metadata;
 pub(crate) mod pdf;
