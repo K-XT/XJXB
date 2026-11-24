@@ -7,7 +7,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+axum = "0.8.9"
 sc-core = { workspace = true }
+tokio = { version = "1.45.1", features = ["net", "rt-multi-thread", "sync", "time"] }
 
 [lints]
 workspace = true

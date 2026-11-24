@@ -14,7 +14,7 @@ from scverify import contracts, report
 from scverify.scan import find_lines, iter_files, layer_of, path_owner, read_text
 
 ENTRY_MAX_LINES = 15
-SKELETON_PHASE_CRATES = set(contracts.EXPECTED_MEMBER_NAMES) - {"sc-core"}
+SKELETON_PHASE_CRATES = set(contracts.EXPECTED_MEMBER_NAMES) - {"sc-core", "sc-ingest"}
 BUSINESS_KEYWORDS = ("struct ", "enum ", "impl ", "trait ", "use ", "const ", "static ")
 ABS_PATH_MARKERS = ("/" + "Users/", "/" + "home/")
 LOCAL_TOOL_MODULES = (
