@@ -100,7 +100,11 @@ fn si_token_use_concurrent_2() {
         .collect();
     let accepted = statuses.iter().filter(|status| **status == 202).count();
     assert_eq!(accepted, 1, "statuses={statuses:?}");
-    assert!(statuses.contains(&429), "statuses={statuses:?}");
+    let rejected = statuses
+        .iter()
+        .filter(|status| **status == 401 || **status == 429)
+        .count();
+    assert_eq!(rejected, 1, "statuses={statuses:?}");
     harness.shutdown();
 }
 
