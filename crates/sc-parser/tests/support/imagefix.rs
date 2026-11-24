@@ -91,7 +91,6 @@ pub fn jpeg_declared(width: u32, height: u32) -> Vec<u8> {
     bytes
 }
 
-
 /// 在基线 JPEG 前插入 APP1 方向标签（`value` 1..=8）。
 pub fn jpeg_with_orientation(value: u16) -> Vec<u8> {
     let mut tiff = Vec::new();

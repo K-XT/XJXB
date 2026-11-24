@@ -5,7 +5,7 @@
 use std::io::Cursor;
 
 use ::image::codecs::jpeg::JpegEncoder;
-use ::image::{DynamicImage, ImageFormat, RgbaImage};
+use ::image::{DynamicImage, ExtendedColorType, ImageFormat, RgbaImage};
 
 use crate::api_image::{
     AlphaMode, DEFAULT_JPEG_QUALITY, ImageFailureCode, ImageOptions, OutputImageFormat,
@@ -151,11 +151,25 @@ fn encode(image: &DynamicImage, format: OutputImageFormat) -> Result<Vec<u8>, Im
     let mut output = Vec::new();
     match format {
         OutputImageFormat::Jpeg => {
-            let rgb = DynamicImage::ImageRgb8(image.to_rgb8());
             let mut encoder = JpegEncoder::new_with_quality(&mut output, DEFAULT_JPEG_QUALITY);
-            encoder
-                .encode_image(&rgb)
-                .map_err(|_| ImageFailureCode::DecodeFailed)?;
+            let encoded = match image {
+                DynamicImage::ImageRgb8(rgb) => encoder.encode(
+                    rgb.as_raw(),
+                    rgb.width(),
+                    rgb.height(),
+                    ExtendedColorType::Rgb8,
+                ),
+                other => {
+                    let rgb = other.to_rgb8();
+                    encoder.encode(
+                        rgb.as_raw(),
+                        rgb.width(),
+                        rgb.height(),
+                        ExtendedColorType::Rgb8,
+                    )
+                }
+            };
+            encoded.map_err(|_| ImageFailureCode::DecodeFailed)?;
         }
         OutputImageFormat::Png => {
             image

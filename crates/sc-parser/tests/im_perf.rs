@@ -16,6 +16,8 @@ fn p95(samples: &[Duration]) -> Duration {
 
 fn measure(bytes: &[u8], runs: usize) -> Duration {
     let options = ImageOptions::default();
+    let _ = preprocess(bytes, &ImageMeta::default(), &options)
+        .unwrap_or_else(|failure| panic!("{:?}", failure.code));
     let mut samples = Vec::new();
     for _ in 0..runs {
         let start = Instant::now();
