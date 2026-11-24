@@ -1,3 +1,18 @@
 //! 职责：提供 Agent 可调用工具的 schema、副作用声明与实现集合。
 //! 组件：A5 工具层。
 //! 本 crate 不做：不直连云服务，外部调用必须经模型网关或存储访问。
+
+mod contract;
+mod delegate;
+mod ingest_reg;
+mod map;
+mod rules;
+mod validate;
+
+pub use contract::{
+    ImageUnderstandArgs, ObservationLimits, SourceIngestArgs, SourceParseArgs, SourcePayload,
+    SourceRegistration, TOOL_CONTRACT_VERSION, ToolArgs, ToolError, ToolErrorSource, ToolName,
+    ToolOutcome, ToolResult, ToolStats, ToolWarning,
+};
+pub use delegate::{image_understand, invoke, source_ingest, source_parse};
+pub use rules::{DEFAULT_MAX_OBSERVATION_BLOCKS, DEFAULT_MAX_OBSERVATION_CHARS, tool_names};
