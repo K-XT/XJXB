@@ -1,12 +1,13 @@
 # sc_image 验收报告（T-13）
 
-> 取证日期：2026-11-24；沙箱可做编译、离线单测与静态检索；`image` 依赖由宿主机联网拉取后回填。性能实测在本机沙箱（aarch64 macOS）完成，非 8 核/16 GB 参考机。
+> 取证日期：2026-11-24；沙箱可做编译、离线单测与静态检索；`image` 依赖由宿主机联网拉取后回填。性能实测在本机沙箱（aarch64 macOS）串行完成，非 8 核/16 GB 参考机。
 
 ## 1. 结论
 
 - 组 1–8 **完成**：依赖白名单、公开类型、解码、EXIF、缩放编码、端口、编排、测试夹具与用例均已落地。
-- 组 9 取证：`IM-A-01…12`、`IM-A-15` 通过；`IM-A-13` **未通过**（1 MP PNG p95 77 ms > 60 ms 预算；10 MP/24 MP 达标）；`IM-A-14` **未成立**（24 份 `.bin` + 24 份 `.json` + `REVIEW.md` 未生成/签署）；`IM-A-16` 部分通过（100 次逐字节相等；无 `sha2` 依赖，sha256 字段未成立）。
-- 因此 T-13 记**进行中 95%**，`docs/todo.md` 不标 100%。
+- 组 9 取证：`IM-A-01…13`、`IM-A-15` 通过（`IM-A-08` 仅峰值 RSS 未采集）；`IM-A-13` 串行实测 **1 MP PNG 4 ms / 10 MP JPEG 26 ms / 24 MP JPEG 52 ms**，均低于 60/250/800 ms 预算。
+- `IM-A-14` **未成立**（24 份 `.bin` + 24 份 `.json` + `REVIEW.md` 未生成/签署）；`IM-A-16` 部分通过（100 次逐字节相等；无 `sha2` 依赖，sha256 字段未成立）。
+- 因此 T-13 记**进行中 95%**：剩余 `IM-A-14`、`IM-A-08` 峰值 RSS、`IM-A-16` sha256；`docs/todo.md` 不标 100%。
 
 ## 2. 门禁与基线
 
@@ -18,6 +19,7 @@
 | `cargo fmt -p sc-parser -- --check` | 退出 0 |
 | `cargo clippy -p sc-parser --all-targets -- -D warnings` | 退出 0 |
 | `cargo test -p sc-parser --offline` | 退出 0；lib 112 通过，`im_preprocess` 14、`im_limits` 8、`im_vision` 7、`im_types` 6、`im_perf` 4 ignored |
+| `cargo test -p sc-parser --release --test im_perf -- --ignored --nocapture --test-threads=1` | 退出 0；`png_1mp=4 ms`、`jpeg_10mp=26 ms`、`jpeg_24mp=52 ms` |
 
 ## 3. 交付物与行数
 
@@ -27,17 +29,17 @@
 | `.../image/mod.rs` | 239 | 260 | 11 步编排、`into_parse_document` |
 | `.../image/decode.rs` | 381 | 420 | 魔数、声明尺寸、帧计数、`Limits` |
 | `.../image/exif.rs` | 199 | 260 | APP1/TIFF/8 方向 |
-| `.../image/scale.rs` | 343 | 420 | 面积平均、alpha、编码、载荷上限 |
+| `.../image/scale.rs` | 357 | 420 | 面积平均（切片遍历）、alpha、JPEG 零复制编码 |
 | `.../image/port.rs` | 229 | 320 | 单次调用、4 类映射、清洗、兜底 |
-| 内部 5 文件合计 | 1391 | 1680 | — |
-| 新增可编译合计 | 1809 | 2180 | — |
+| 内部 5 文件合计 | 1405 | 1680 | — |
+| 新增可编译合计 | 1823 | 2180 | — |
 | `tests/support/imagefix.rs` | 130 | 160 | 内存合成夹具 |
 | `tests/im_preprocess.rs` | 369 | 420 | 14 例 |
 | `tests/im_limits.rs` | 176 | 320 | 8 例 |
 | `tests/im_vision.rs` | 233 | 380 | 7 例 |
 | `tests/im_types.rs` | 150 | — | 6 例 |
-| `tests/im_perf.rs` | 70 | 200 | 4 例 `#[ignore]` |
-| 测试合计 | 1128 | 1480 | 5 个 `im_*.rs` + 1 个 support |
+| `tests/im_perf.rs` | 72 | 200 | 4 例 `#[ignore]`（含 1 次预热） |
+| 测试合计 | 1130 | 1480 | 5 个 `im_*.rs` + 1 个 support |
 
 ## 4. 16 项验收
 
@@ -55,7 +57,7 @@
 | IM-A-10 | `im_link_` 1 + `im_pipeline_` 4 通过；块分段 2、标题 3/3、confidence 缺省 100、`into_parse_document` 4/4 | 通过 |
 | IM-A-11 | `im_types_` 6 通过；15 码唯一且 `image.` 前缀；`ingest.`/`http::`/`axum` 命中 0 | 通过 |
 | IM-A-12 | 网络/文件写/时钟/环境变量/日志/base64 六项命中 0 | 通过 |
-| IM-A-13 | `png_1mp=77 ms`（预算 60，**未通过**）；`jpeg_10mp=198 ms`（≤250）；`jpeg_24mp=272 ms`（≤800）；`rss_kib=0` 跳过 | 未通过（D-2） |
+| IM-A-13 | 串行 `--test-threads=1`：`png_1mp=4 ms`（≤60）、`jpeg_10mp=26 ms`（≤250）、`jpeg_24mp=52 ms`（≤800）；`rss_kib=0` 跳过 | 通过（峰值另见 D-3） |
 | IM-A-14 | `fixtures/images` 文件数 0；无 `REVIEW.md` | 未成立（D-5） |
 | IM-A-15 | fmt / clippy / hygiene / verify 全 0 | 通过 |
 | IM-A-16 | `im_determinism_runs_100` 通过（100 次逐字节相等）；sha256 单一值未取证 | 部分通过（D-4） |
@@ -65,7 +67,7 @@
 | 编号 | 偏差 | 说明 |
 | --- | --- | --- |
 | D-1 | 组 2 类型层曾偏离 spec | 组 9 前按 design §2.3.2 重写（10 字段选项、21 字段 `ImageStats`、`ImagePartialStats`、9 告警码、`VisionErrorKind`） |
-| D-2 | 1 MP PNG 性能未达标 | 本机 77 ms > 60 ms；10 MP/24 MP 达标。面积平均已改切片遍历，仍受 PNG 解码与本机性能限制；需参考机复测 |
+| D-2 | 性能测量口径 | 并行跑 `im_perf`（`--test-threads=4`）时 CPU 竞争会得到 109/256/413 ms 的噪声；**必须串行**。串行下 4/26/52 ms 达标 |
 | D-3 | 峰值内存未采集 | `rss_kib=0` 时按 T-11 口径跳过（`im_perf_peak_mem_24mp` 只打印与载荷断言） |
 | D-4 | sha256 未成立 | 无 `sha2` 依赖，改用 100 次输出逐字节相等取证；不得声称 sha256 单一 |
 | D-5 | fixture 与人工签署未完成 | 未生成 24 个 `.bin`/`.json` 与 `REVIEW.md`；未做真实站点抓取 |
@@ -77,7 +79,7 @@
 ## 6. 未验证项
 
 1. `IM-A-14` 的 24 份 fixture、24 份金标与 `REVIEW.md` 人工签署。
-2. `IM-A-13` 在 8 核/16 GB 参考机上的 p95 与 24 MP 峰值 RSS（当前 `rss_kib=0`）。
+2. `IM-A-13` 在 8 核/16 GB 参考机上的 p95（本机串行已达标）与 24 MP 峰值 RSS（当前 `rss_kib=0`）。
 3. `IM-A-16` 的 sha256 单一值（需引入 `sha2` 或外部脚本）。
 4. PNG 16-bit 降位、Adam7 交错、WebP 动画首帧的真实样本回归（当前为合成/结构样本）。
 
@@ -89,4 +91,4 @@
 
 ## 8. 状态
 
-**进行中 95%**：组 1–8 完成，组 9 取证完成但 `IM-A-13`/`IM-A-14`/`IM-A-16` 未全部通过；不得标记完成或 100%。
+**进行中 95%**：组 1–8 完成；组 9 的 `IM-A-01…13`、`IM-A-15` 通过，剩余 `IM-A-14`（fixture/签署）、`IM-A-08` 峰值 RSS、`IM-A-16` sha256；不得标记完成或 100%。
