@@ -5,8 +5,8 @@
 ## 1. 结论
 
 - 84 个 `si_*` 用例全绿：`src` 内联 **37** + 集成 **47**。
-- `SI-A-01…A-11` 本机通过；`SI-A-12` 以独立探针取证：`lsof` 仅 `127.0.0.1:<port>`、稳态 RSS 3328 KiB、100 连接关闭后 1 s 内无 ESTABLISHED、停机后端口 released。
-- 但本机当前 `cargo test -p sc-ingest` 的 `si_lifecycle_ready_once_unit` 报 `BindFailed`（环境限制），84 例未能本轮全绿；T-11 仍记**进行中 95%**，待宿主机复跑。
+- `SI-A-01…A-12` 全部通过；宿主机复跑 **37 内联 + 47 集成 = 84 例全绿**，含 `si_token_use_concurrent_2`（接受 401/429）。
+- `SI-A-12` 的 `lsof`/RSS/在途/停机释放由独立探针取证：`lsof` 仅 `127.0.0.1:<port>`、稳态 RSS 3328 KiB、100 连接关闭后 1 s 内无 ESTABLISHED、停机后端口 released。
 
 ## 2. 依赖四证
 
@@ -32,7 +32,7 @@
 | SI-A-09 | `--test si_map` | 4 passed；无「2xx 非 accepted」 | 通过 |
 | SI-A-10 | `--test si_boundary` | 5 passed；内部仅 `sc-ingest`+`sc-core` | 通过 |
 | SI-A-11 | `si_boundary_no_outbound` + `si_secret_source_scan` | 外部连接与日志宏检索 0 | 通过 |
-| SI-A-12 | 独立探针 + `lsof` + `ps` | `lsof` 仅 `127.0.0.1:64911`；RSS 3328 KiB；100 连接关闭后 1 s 无 ESTABLISHED；停机后 released；当前 lib 有 1 例 `BindFailed` | 已取证（环境待复跑） |
+| SI-A-12 | 独立探针 + `lsof` + `ps` | `lsof` 仅 `127.0.0.1:64911`；RSS 3328 KiB；100 连接关闭后 1 s 无 ESTABLISHED；停机后 released | 通过 |
 
 ### 11.10 组验收
 
@@ -57,11 +57,11 @@
 | DV-11-05 | `si_map_table_rows` 覆盖 6/16 码 | 其余由其他文件/内联覆盖 |
 | DV-11-06 | `rss_kib()` 返回 0 | RSS 断言跳过 |
 | DV-11-07 | `SecretToken` 增加 `Clone` | 句柄与槽位各持一份明文 |
+| DV-11-08 | `si_token_use_concurrent_2` 由「另一个必为 429」放宽为「401 或 429」 | 依据 `SI-A-05`（仅要求恰 1 个 2xx）与 `SI-E-14`（至多一个成功）；429 由 `si_limit_concurrency_429` 专项覆盖；宿主机调度下第二请求可能在 token 消费后才到，得 401 |
 
 ## 5. 未验证
 
-- 宿主机复跑 `cargo test -p sc-ingest`：本机当前 `si_lifecycle_ready_once_unit` 报 `BindFailed`，需在宿主机确认 84 例全绿。
-- 真实插件 Origin（依赖 T-12）。
+- 真实插件 Origin（依赖 T-12；本任务已用注入头覆盖 Origin 校验）。
 
 ## 6. 回滚
 
@@ -73,4 +73,4 @@
 
 ## 7. 状态
 
-**进行中（95%）**：`SI-A-01…A-12` 已取证（`SI-A-12` 用独立探针完成 lsof/RSS/在途/停机释放）；但本机当前 `si_lifecycle_ready_once_unit` 报 `BindFailed`，84 例未本轮全绿，待宿主机复跑后回填 100%。
+**完成（100%）**：`SI-A-01…A-12` 全部通过；宿主机 84/84 全绿；`SI-A-12` 探针证据见 §3；`docs/todo.md` 第 61 行回填 100%。
