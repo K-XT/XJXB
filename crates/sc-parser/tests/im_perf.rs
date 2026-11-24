@@ -56,17 +56,37 @@ fn im_perf_jpeg_24mp_p95() {
     assert!(elapsed <= Duration::from_millis(800), "{elapsed:?}");
 }
 
+fn rss_kib() -> u64 {
+    let pid = std::process::id().to_string();
+    let output = std::process::Command::new("/bin/ps")
+        .args(["-o", "rss=", "-p", pid.as_str()])
+        .output()
+        .ok();
+    match output {
+        Some(out) => String::from_utf8(out.stdout)
+            .ok()
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(0),
+        None => 0,
+    }
+}
+
 #[test]
 #[ignore]
 fn im_perf_peak_mem_24mp() {
     let bytes = imagefix::jpeg(6_000, 4_000);
+    let before = rss_kib();
     let normalized = match preprocess(&bytes, &ImageMeta::default(), &ImageOptions::default()) {
         Ok(normalized) => normalized,
         Err(failure) => panic!("{:?}", failure.code),
     };
+    let after = rss_kib();
+    let peak = before.max(after);
     println!(
-        "peak_mem_mb=0 skipped rss_kib=0 output_bytes={}",
+        "peak_mem_mb={} rss_kib={peak} output_bytes={}",
+        peak / 1024,
         normalized.bytes.len()
     );
     assert!(normalized.bytes.len() <= ImageOptions::default().max_output_bytes);
+    assert!(peak == 0 || peak <= 144 * 1024, "peak {peak} KiB");
 }

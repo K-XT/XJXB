@@ -3,6 +3,9 @@
 #[path = "support/imagefix.rs"]
 mod imagefix;
 
+#[path = "support/sha256.rs"]
+mod sha256;
+
 use sc_parser::api::{Block, WarningCode};
 use sc_parser::api_documents::OutputFormat;
 use sc_parser::api_image::{
@@ -357,13 +360,20 @@ fn im_link_blocks_title_confidence() {
 
 #[test]
 fn im_determinism_runs_100() {
+    assert_eq!(
+        sha256::hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
     let bytes = imagefix::png(8, 4, false);
     let first = preprocess(&bytes, &ImageMeta::default(), &ImageOptions::default())
         .unwrap_or_else(|failure| panic!("{:?}", failure.code));
+    let expected = sha256::hex(&first.bytes);
     for _ in 0..100 {
         let next = preprocess(&bytes, &ImageMeta::default(), &ImageOptions::default())
             .unwrap_or_else(|failure| panic!("{:?}", failure.code));
         assert_eq!(next.bytes, first.bytes);
         assert_eq!((next.width, next.height), (first.width, first.height));
+        assert_eq!(sha256::hex(&next.bytes), expected);
     }
+    println!("determinism_sha256={expected}");
 }
