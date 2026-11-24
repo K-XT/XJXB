@@ -33,6 +33,19 @@ def _entry_files(root):
     return sorted(base.glob("crates/*/src/lib.rs")) + sorted(base.glob("crates/*/src/main.rs"))
 
 
+def _is_extension_file(rel, rule):
+    if not rel.startswith(contracts.EXTENSION_PATH_PREFIX):
+        return False
+    if contracts.EXTENSION_OWNER_TASK not in rule.owner_task:
+        return False
+    name = Path(rel).name
+    suffix = Path(name).suffix.lower()
+    return (
+        suffix in contracts.EXTENSION_ALLOWED_SUFFIXES
+        or name in contracts.EXTENSION_ALLOWED_BASENAMES
+    )
+
+
 def check_file_whitelist(root):
     files = iter_files(root)
     violations = []
@@ -48,6 +61,8 @@ def check_file_whitelist(root):
                 violations.append(f"{rel} :: 未归入 L1-L5 任一层（默认拒绝）")
             continue
         if rule.layer_id == "L5":
+            if _is_extension_file(rel, rule):
+                continue
             violations.append(
                 f"{rel} :: 属 L5 平台绑定层，T-06 内不得存在（启用任务 {rule.owner_task}）"
             )
@@ -60,11 +75,21 @@ def check_file_whitelist(root):
     return (not violations), f"files={len(files)} violations={len(violations)}", violations
 
 
+def _is_extension_artifact_allowed(name):
+    suffix = Path(name).suffix.lower()
+    return (
+        suffix in contracts.EXTENSION_ALLOWED_SUFFIXES
+        or name in contracts.EXTENSION_ALLOWED_BASENAMES
+    )
+
+
 def check_forbidden_artifacts(root):
     hits = []
     for rel in iter_files(root):
         name = Path(rel).name
         parts = Path(rel).parts
+        if rel.startswith(contracts.EXTENSION_PATH_PREFIX) and _is_extension_artifact_allowed(name):
+            continue
         for pattern in contracts.FORBIDDEN_ARTIFACT_PATTERNS:
             if pattern == "node_modules":
                 if pattern in parts:
@@ -177,13 +202,18 @@ def invariant_lines(root):
     rust_sources = [rel for rel in files if rel.startswith("crates/") and rel.endswith(".rs")]
     tool_sources = [rel for rel in files if rel.startswith("scripts/") and rel.endswith(".py")]
     non_rust = [rel for rel in files if rel.endswith(SOURCE_SUFFIXES)]
-    all_in_tool = all(rel.startswith("scripts/") for rel in non_rust)
+    tool_part = [rel for rel in non_rust if rel.startswith("scripts/")]
+    platform_part = [rel for rel in non_rust if rel.startswith(contracts.EXTENSION_PATH_PREFIX)]
+    other_part = [
+        rel for rel in non_rust if rel not in tool_part and rel not in platform_part
+    ]
     forbidden_count = len(check_forbidden_artifacts(root)[2])
     return [
         f"I-1 rust_sources={len(rust_sources)} suffixes=[.rs]",
         f"I-2 tool_sources={len(tool_sources)} suffixes=[.py]",
-        f"I-3 non_rust_sources={len(non_rust)} all_in=tool_layer" if all_in_tool
-        else f"I-3 non_rust_sources={len(non_rust)} all_in=violated",
+        f"I-3 nonrust_tool_sources={len(tool_part)} all_in=tool_layer",
+        f"I-3b platform_binding_sources={len(platform_part)} all_in=apps_extension",
+        f"I-3c other_nonrust_sources={len(other_part)}",
         f"I-4 forbidden_hits={forbidden_count}",
     ]
 

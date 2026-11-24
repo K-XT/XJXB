@@ -83,7 +83,9 @@ class TestRepoHygiene(unittest.TestCase):
             py_count = len(list((root / "scripts").rglob("*.py")))
             self.assertIn(f"I-1 rust_sources={rust_count} suffixes=[.rs]", lines)
             self.assertIn(f"I-2 tool_sources={py_count} suffixes=[.py]", lines)
-            self.assertIn(f"I-3 non_rust_sources={py_count} all_in=tool_layer", lines)
+            self.assertIn(f"I-3 nonrust_tool_sources={py_count} all_in=tool_layer", lines)
+            self.assertIn("I-3b platform_binding_sources=0 all_in=apps_extension", lines)
+            self.assertIn("I-3c other_nonrust_sources=0", lines)
             self.assertIn("I-4 forbidden_hits=0", lines)
 
     def test_skeleton_phase_crate_can_exit_scope(self):
@@ -163,6 +165,34 @@ class TestRepoHygiene(unittest.TestCase):
             ok, evidence, details = check_repo_hygiene.check_forbidden_artifacts(root)
             self.assertFalse(ok)
             self.assertIn("hits=1", evidence)
+
+    def test_extension_js_is_allowed(self):
+        with support.temp_repo() as root:
+            support.write(root / "apps/extension/sw.js", "console.log(1)\n")
+            ok, evidence, details = check_repo_hygiene.check_file_whitelist(root)
+            self.assertTrue(ok, details)
+
+    def test_extension_ts_is_red(self):
+        with support.temp_repo() as root:
+            support.write(root / "apps/extension/x.ts", "const x = 1\n")
+            ok, evidence, details = check_repo_hygiene.check_file_whitelist(root)
+            self.assertFalse(ok)
+            self.assertIn("T-12", "\n".join(details))
+
+    def test_extension_manifest_and_artifact_allowed(self):
+        with support.temp_repo() as root:
+            support.write(root / "apps/extension/manifest.json", "{}\n")
+            support.write(root / "apps/extension/lib/extract.js", "console.log(1)\n")
+            ok, evidence, details = check_repo_hygiene.check_file_whitelist(root)
+            self.assertTrue(ok, details)
+            ok, evidence, details = check_repo_hygiene.check_forbidden_artifacts(root)
+            self.assertTrue(ok, details)
+
+    def test_extension_package_json_is_still_red(self):
+        with support.temp_repo() as root:
+            support.write(root / "apps/extension/package.json", "{}\n")
+            ok, evidence, details = check_repo_hygiene.check_forbidden_artifacts(root)
+            self.assertFalse(ok)
 
 
 if __name__ == "__main__":

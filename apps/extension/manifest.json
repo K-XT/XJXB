@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "星际学伴 · 网页投递",
+  "version": "0.1.0",
+  "description": "把当前网页正文投递到本地 sc-ingest",
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "收录当前页"
+  },
+  "background": {
+    "service_worker": "sw.js"
+  },
+  "permissions": ["activeTab", "scripting", "storage"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvsgRygD4eevMTXOf9DaZlIdzzvZC2GsMKPn5v45TbSDjVJqopwxh2F3WYuwELKoCayd1hsuwyiJs4m99k93t/ylb9jJwF4LzrxE1G7tj/zpAxoAEM52fz3wXDCnpzz/Ekg5UFlEaollhxHSZkG84QTh/jwLxzGBOxmmZw2CqvuSQIM3rkJ8RTkkRBe017syFal70T+y9v0BrZ5M27Nwx4B5LLN7LOVf3sT2FLItL/6RtDmB4TdNK697bmsjxuOwmUwrnpbjiaAeqyCmUoxRPUkOQiHNvGmg6EDCdi7EJSlFVU+aeB1JOuEuZ6NjHGg0qbegnpkhS6WbOJ171jo/xUwIDAQAB"
+}

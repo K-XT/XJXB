@@ -792,6 +792,13 @@ LayerRule(
 ),
 )
 
+# T-12（apps/extension）门禁例外：路径 + 归属 + 类型三重判定
+EXTENSION_PATH_PREFIX = "apps/extension/"
+EXTENSION_OWNER_TASK = "T-12"
+EXTENSION_ALLOWED_SUFFIXES = (".js", ".mjs", ".css", ".html", ".md")
+EXTENSION_ALLOWED_BASENAMES = ("manifest.json",)
+
+
 SCAN_EXCLUDED_DIRS = (
     ".arts",
     ".codeartsdoer",
