@@ -6,7 +6,7 @@
 
 - 组 1–6（门禁例外、MV3 清单、`lib/extract.js`、`content.js`、`popup.*`、`sw.js`）**完成**。
 - JS 源 **176 行**（预算 182 / 上限 200）；Node 离线单测 **27/27 pass**。
-- 组 7（RT-01 端到端）与组 8 的 `EX-A-08` **未执行**（无 GUI 浏览器与静态服务），按 spec §8.3-5 记「未成立」。
+- 宿主启动已验证（临时 example 成功打印 `port=56558` 与 43 字符令牌）；组 7（RT-01 端到端）与组 8 的 `EX-A-08` **未执行**（无 GUI 浏览器与静态服务），按 spec §8.3-5 记「未成立」。
 - `manifest.key`（2.4）**已回填**：392 字符、`der_bytes=294`、`derived_id=kkehkpdlfdjmcihdcmneohiphhgpckhl`。
 - 因此 T-12 记**进行中 85%**，`docs/todo.md` 不标 100%。
 
@@ -67,8 +67,8 @@ JS 源合计 **176 ≤200**（`EX-U-01`=A 的 JS 口径）。
 
 ## 6. 未验证
 
-- 真实 Chrome 装载（2.6）：ID 与 `manifest.key` 推导一致性、清单错误 0。
-- RT-01 端到端（组 7）：10 页块序列 `sha256`、`script_leak=0`。
+- 真实 Chrome 装载（2.6）：ID 与 `manifest.key` 推导一致性、清单错误 0。用户两次启动宿主后以 `Ctrl+C` 结束、未完成装载；**按用户指示记「未成立」**。
+- RT-01 端到端（组 7）：10 页块序列 `sha256`、`script_leak=0`。同上，**记「未成立」**。
 - `lsof` 端口探测、进程 RSS（T-11 遗留）。
 - 真实插件 Origin 与 `sc-ingest` 的 `origin_allowlist` 联调。
 
