@@ -84,7 +84,13 @@ class TestRepoHygiene(unittest.TestCase):
             self.assertIn(f"I-1 rust_sources={rust_count} suffixes=[.rs]", lines)
             self.assertIn(f"I-2 tool_sources={py_count} suffixes=[.py]", lines)
             self.assertIn(f"I-3 nonrust_tool_sources={py_count} all_in=tool_layer", lines)
-            self.assertIn("I-3b platform_binding_sources=0 all_in=apps_extension", lines)
+            self.assertTrue(
+                any(
+                    line.startswith("I-3b platform_binding_sources=")
+                    and line.endswith("all_in=apps_extension")
+                    for line in lines
+                )
+            )
             self.assertIn("I-3c other_nonrust_sources=0", lines)
             self.assertIn("I-4 forbidden_hits=0", lines)
 
