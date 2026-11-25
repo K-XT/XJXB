@@ -172,3 +172,85 @@ fn ctx_compress_determinism() {
         assert_eq!(format!("{:?}", compress(&value, &budget, &plan)), first);
     }
 }
+#[test]
+fn ctx_usage_partition_order() {
+    let view = assemble(&input(), &ContextBudget::default()).unwrap_or_else(|_| panic!("assemble"));
+    assert_eq!(
+        view.usage
+            .iter()
+            .map(|usage| usage.partition)
+            .collect::<Vec<_>>(),
+        Partition::ALL.to_vec()
+    );
+}
+#[test]
+fn ctx_quota_sum_equals_total() {
+    for tokens in [1u32, 1_000, 80_000] {
+        let budget = ContextBudget {
+            max_context_tokens: tokens,
+        };
+        assert_eq!(
+            budget.quotas().iter().sum::<u64>(),
+            budget.max_context_bytes()
+        );
+    }
+}
+#[test]
+fn ctx_compress_all_three_order() {
+    let mut value = input();
+    value.observations[0].text = "o".repeat(200_000);
+    value.retrieval[0].text = "r".repeat(100_000);
+    value.brief = "b".repeat(30_000);
+    let plan =
+        plan_compression(&value, &ContextBudget::default()).unwrap_or_else(|_| panic!("plan"));
+    assert_eq!(
+        plan.records
+            .iter()
+            .map(|record| record.partition)
+            .collect::<Vec<_>>(),
+        vec![
+            Partition::ToolObservation,
+            Partition::Retrieval,
+            Partition::TaskBrief
+        ]
+    );
+}
+#[test]
+fn ctx_empty_system_ok() {
+    let mut value = input();
+    value.system.clear();
+    assert!(assemble(&value, &ContextBudget::default()).is_ok());
+}
+#[test]
+fn ctx_invalid_budget_compress() {
+    let value = input();
+    let plan = sc_agent::context::CompressionPlan {
+        records: Vec::new(),
+    };
+    assert_eq!(
+        code(&compress(
+            &value,
+            &ContextBudget {
+                max_context_tokens: 0
+            },
+            &plan
+        )),
+        Some(sc_agent::context::CTX_INVALID_BUDGET)
+    );
+}
+#[test]
+fn ctx_utf8_retrieval_boundary() {
+    let mut value = input();
+    value.retrieval[0].text = "中".repeat(60_000);
+    let budget = ContextBudget::default();
+    let plan = plan_compression(&value, &budget).unwrap_or_else(|_| panic!("plan"));
+    let view = compress(&value, &budget, &plan).unwrap_or_else(|_| panic!("compress"));
+    assert!(!view.retrieval[0].text.contains('\u{FFFD}'));
+}
+#[test]
+fn ctx_empty_brief_with_observations() {
+    let mut value = input();
+    value.brief.clear();
+    value.system.clear();
+    assert!(assemble(&value, &ContextBudget::default()).is_ok());
+}
