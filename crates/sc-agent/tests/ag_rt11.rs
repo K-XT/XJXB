@@ -135,3 +135,46 @@ fn ag_rt11_twelve_steps_seven_tools() {
         Some(sc_agent::TerminationReason::GoalReached)
     );
 }
+fn replay(config: RuntimeConfig) -> AgentOutcome {
+    let mut agent = Agent::new(config).unwrap_or_else(|_| panic!("agent"));
+    let mut gateway = Gateway { step: 0 };
+    let mut tools = Tools;
+    let mut budget = Budget;
+    let clock = Clock;
+    let mut ports = PortSet {
+        gateway: &mut gateway,
+        tools: &mut tools,
+        budget: &mut budget,
+        clock: &clock,
+        cancel: &NoCancel,
+    };
+    agent.run(
+        &RunInput {
+            run_id: "rt11",
+            plan_id: "p",
+            goal: "g",
+        },
+        &mut ports,
+    )
+}
+#[test]
+fn ag_rt11_determinism_100() {
+    let digests = (0..100)
+        .map(|_| match replay(RuntimeConfig::default()) {
+            AgentOutcome::Ok(trace) => sc_agent::trace_digest(&trace),
+            AgentOutcome::Err(error) => panic!("{}", error.code),
+        })
+        .collect::<Vec<_>>();
+    assert!(digests.iter().all(|digest| *digest == digests[0]));
+}
+#[test]
+fn ag_rt11_trace_cap() {
+    let config = RuntimeConfig {
+        max_trace_bytes: 4,
+        ..RuntimeConfig::default()
+    };
+    match replay(config) {
+        AgentOutcome::Err(error) => assert_eq!(error.code, sc_agent::AGENT_TRACE_LIMIT),
+        AgentOutcome::Ok(_) => panic!("expected trace limit"),
+    }
+}
