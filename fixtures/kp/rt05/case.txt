@@ -1,0 +1,6 @@
+concept=机器学习
+source=s1 quote=机器学习 又称 ML kp_id=k1
+source=s2 quote=机器学习 又称 ML kp_id=k2
+source=s3 quote=机器学习 又称 ML kp_id=k3
+expect_kps=1
+expect_sources=3

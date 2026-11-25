@@ -1,0 +1,3 @@
+existing=kp-1 canonical=机器学习
+candidate=k2 canonical=机器学习 quote=机器学习 错误 相反
+expect_edge=conflicting

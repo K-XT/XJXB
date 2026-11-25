@@ -166,3 +166,97 @@ fn kpm_rt06_conflicting_edge() {
         ResolveOutcome::Err(_) => panic!("resolve"),
     }
 }
+
+#[test]
+fn kpm_options_bounds_rejected() {
+    let candidates = [input("机器学习", "c1", "机器学习")];
+    for options in [
+        MatchOptions {
+            max_alternatives: 0,
+            ..MatchOptions::default()
+        },
+        MatchOptions {
+            max_alternatives: 21,
+            ..MatchOptions::default()
+        },
+        MatchOptions {
+            same_threshold: 500,
+            related_threshold: 600,
+            ..MatchOptions::default()
+        },
+    ] {
+        assert!(matches!(
+            sc_tools::kp_match(&candidates, &[], &options),
+            KpMatchOutcome::Err(_)
+        ));
+    }
+}
+#[test]
+fn kpm_empty_candidates_rejected() {
+    assert!(matches!(
+        sc_tools::kp_match(&[], &[existing("机器学习")], &MatchOptions::default()),
+        KpMatchOutcome::Err(_)
+    ));
+}
+#[test]
+fn kpm_duplicate_existing_rejected() {
+    let existing = [existing("机器学习"), existing("机器学习")];
+    assert!(matches!(
+        sc_tools::kp_match(
+            &[input("机器学习", "c1", "机器学习")],
+            &existing,
+            &MatchOptions::default()
+        ),
+        KpMatchOutcome::Err(_)
+    ));
+}
+#[test]
+fn kpm_invalid_source_id_rejected() {
+    let mut candidate = input("机器学习", "c1", "机器学习");
+    candidate.source_id = "   ".to_owned();
+    assert!(matches!(
+        sc_tools::kp_match(&[candidate], &[], &MatchOptions::default()),
+        KpMatchOutcome::Err(_)
+    ));
+}
+#[test]
+fn kpm_determinism_100() {
+    let candidates = [input("机器学习", "c1", "机器学习")];
+    let existing = [existing("机器学习")];
+    let first = format!(
+        "{:?}",
+        sc_tools::kp_match(&candidates, &existing, &MatchOptions::default())
+    );
+    for _ in 0..100 {
+        assert_eq!(
+            format!(
+                "{:?}",
+                sc_tools::kp_match(&candidates, &existing, &MatchOptions::default())
+            ),
+            first
+        );
+    }
+}
+#[test]
+fn kpm_concurrency_8() {
+    let candidates = [input("机器学习", "c1", "机器学习")];
+    let existing = [existing("机器学习")];
+    let serial = format!(
+        "{:?}",
+        sc_tools::kp_match(&candidates, &existing, &MatchOptions::default())
+    );
+    let mut handles = Vec::new();
+    for _ in 0..8 {
+        let candidates = candidates.clone();
+        let existing = existing.clone();
+        handles.push(std::thread::spawn(move || {
+            format!(
+                "{:?}",
+                sc_tools::kp_match(&candidates, &existing, &MatchOptions::default())
+            )
+        }));
+    }
+    for handle in handles {
+        assert_eq!(handle.join().unwrap_or_else(|_| panic!("thread")), serial);
+    }
+}

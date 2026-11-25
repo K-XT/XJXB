@@ -5,6 +5,7 @@ use sc_core::knowledge::{Difficulty, KpType};
 
 use crate::kp::KpCandidate;
 
+#[derive(Clone)]
 pub struct CandidateInput {
     pub candidate: KpCandidate,
     pub kp_id: Option<String>,
