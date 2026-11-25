@@ -8,7 +8,7 @@
 - `cargo test -p sc-tools --offline`：**kpm 6 passed**；`tl` 33、`tlk` 29 不回归。
 - RT-05：3 候选同概念 → 1 个 create + 2 个 merge，`kps_delta=1`、`sources_delta=3`。
 - RT-06：冲突候选 → `EdgeType::Conflicting`，`from_kp != to_kp`；二次撤销 `Err(kpm.undo_exhausted)`。
-- 用例 **30 / 30**（28 passed + 2 ignored）；性能 `kpm_match_p95=0ms`、`kpm_resolve_p95=0ms`；T-17 记**进行中 95%**。
+- 用例 **30 / 30**（28 passed + 2 ignored）；性能 `kpm_match_p95=0ms`、`kpm_resolve_p95=0ms`；T-17 记**进行中 98%**（`src 327≤500`，`tests 563>420`）。
 
 ## 2. 门禁
 
@@ -33,4 +33,4 @@
 
 ## 4. 状态
 
-**进行中 95%**：30 例与性能已通过；仅余 `src` 预算超标（`kpm` 目录实测约 **660 > 500**）与正式收口回填。
+**进行中 98%**：30 例、性能、`src 327≤500` 均通过；仅余 `tests 563>420` 预算偏差与正式收口。
