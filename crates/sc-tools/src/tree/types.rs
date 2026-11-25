@@ -1,5 +1,5 @@
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 pub type NodeId = String;
 #[rustfmt::skip]
 #[derive(Debug, Clone, PartialEq, Eq)] pub struct Node { pub node_id: NodeId, pub parent_id: Option<NodeId>, pub title: String, pub path: Vec<NodeId>, pub depth: u32, pub order_key: i64 }
@@ -7,7 +7,14 @@ pub type NodeId = String;
 #[derive(Debug, Clone, PartialEq, Eq)] pub struct KpNodeLink { pub node_id: NodeId, pub kp_id: String }
 #[rustfmt::skip]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum EdgeKind { Prerequisite, Related }
-impl EdgeKind { pub fn as_str(self) -> &'static str { match self { Self::Prerequisite => "prerequisite", Self::Related => "related" } } }
+impl EdgeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Prerequisite => "prerequisite",
+            Self::Related => "related",
+        }
+    }
+}
 #[rustfmt::skip]
 #[derive(Debug, Clone, PartialEq, Eq)] pub struct Edge { pub from_node: NodeId, pub to_node: NodeId, pub edge_kind: EdgeKind }
 #[rustfmt::skip]
@@ -18,7 +25,16 @@ pub type TreeNodeView = Node;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum QueryKind { Full, Subtree, Path }
 #[rustfmt::skip]
 #[derive(Debug, Clone, PartialEq, Eq)] pub struct TreeQuery { pub kind: QueryKind, pub node_id: Option<NodeId>, pub max_depth: u32, pub max_nodes: usize }
-impl Default for TreeQuery { fn default() -> Self { Self { kind: QueryKind::Full, node_id: None, max_depth: 32, max_nodes: 200 } } }
+impl Default for TreeQuery {
+    fn default() -> Self {
+        Self {
+            kind: QueryKind::Full,
+            node_id: None,
+            max_depth: 32,
+            max_nodes: 200,
+        }
+    }
+}
 #[rustfmt::skip]
 #[derive(Debug, Clone, PartialEq, Eq, Default)] pub struct QueryStats { pub nodes_in: usize, pub nodes_out: usize, pub links_out: usize }
 #[rustfmt::skip]
@@ -49,8 +65,15 @@ pub struct AttachResult { pub nodes: Vec<Node>, pub links: Vec<KpNodeLink>, pub 
 pub struct ReorgResult { pub nodes: Vec<Node>, pub links: Vec<KpNodeLink>, pub edges: Vec<Edge>, pub moved_node_ids: Vec<NodeId>, pub merged_node_ids: Vec<NodeId>, pub same_state: bool, pub snapshot: Option<Arc<TreeSnapshot>>, pub undo: Option<UndoHandle>, pub stats: ReorgStats }
 #[rustfmt::skip]
 #[derive(Debug, Clone, PartialEq, Eq)] pub struct TreeSnapshot { pub nodes: Vec<Node>, pub links: Vec<KpNodeLink>, pub edges: Vec<Edge>, pub tree_version: u64, pub contract_version: u32, pub snapshot_id: u64 }
-pub struct UndoHandle { pub(crate) snapshot: Arc<TreeSnapshot>, pub(crate) consumed: AtomicBool }
-impl UndoHandle { pub fn snapshot_id(&self) -> u64 { self.snapshot.snapshot_id } }
+pub struct UndoHandle {
+    pub(crate) snapshot: Arc<TreeSnapshot>,
+    pub(crate) consumed: AtomicBool,
+}
+impl UndoHandle {
+    pub fn snapshot_id(&self) -> u64 {
+        self.snapshot.snapshot_id
+    }
+}
 #[rustfmt::skip]
 #[derive(Debug, Clone, PartialEq, Eq)] pub struct UndoResult { pub nodes: Vec<Node>, pub links: Vec<KpNodeLink>, pub edges: Vec<Edge>, pub tree_version: u64 }
 pub type TreeError = crate::ToolError;

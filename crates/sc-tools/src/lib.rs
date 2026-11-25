@@ -7,9 +7,9 @@ mod delegate;
 mod ingest_reg;
 pub mod kp;
 pub mod kpm;
-pub mod tree;
 mod map;
 mod rules;
+pub mod tree;
 mod validate;
 
 pub use contract::{
@@ -28,4 +28,7 @@ pub use kpm::{
     MatchOptions, ResolveOutcome, UndoOutcome, kp_match, kp_resolve, kp_undo,
 };
 pub use rules::{DEFAULT_MAX_OBSERVATION_BLOCKS, DEFAULT_MAX_OBSERVATION_CHARS, tool_names};
-pub use tree::{Outcome, TreeError, TreeView, TREE_CONTRACT_VERSION};
+pub use tree::{
+    Outcome, TREE_CONTRACT_VERSION, TreeError, TreeView, tree_attach, tree_plan_attach, tree_query,
+    tree_reorg, tree_undo,
+};
