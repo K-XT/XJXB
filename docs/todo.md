@@ -1,6 +1,6 @@
 # 任务清单 · 星际学伴
 
-> 版本 v1.0 ｜ 更新 2026-11-16 ｜ 关联：[project-overview.md](./project-overview.md)（F1–F9）· [development.md](./development.md)（RT-01~14）
+> 版本 v1.1 ｜ 更新 2026-11-25 ｜ 关联：[project-overview.md](./project-overview.md)（F1–F9）· [development.md](./development.md)（RT-01~14）
 >
 > **只记录"现在做什么、做到哪"。** 长期范围见总览第 6 节；任务为什么这么拆见 architecture.md。
 >
@@ -12,11 +12,11 @@
 
 | 项 | 值 |
 | --- | --- |
-| 阶段 | M0 可行性验证（第 1 周） |
-| 整体进度 | `[■□□□□□□□□□]` 8% |
-| 下一个门禁 | G-M0：桥接链路跑通（T-01 ~ T-05 全绿） |
-| 阻塞项 | 本机缺 `just`/`cargo-nextest`/`cargo-deny`（AC-07/08/09 未验证）；锁定 1.85.0 未安装 |
-| 本周焦点 | 先证伪，再开发。M0 挂了后面全部作废 |
+| 阶段 | M1 核心能力（T-06–T-28） |
+| 整体进度 | `[■■■□□□□□□□]` 32%（5 完成 + 10 进行中 / 42 项） |
+| 下一个门禁 | M1 出口：RT-04/05/07/11/14 + 连续 10 篇不崩；T-20/T-21 尚未收口 |
+| 阻塞项 | T-01–T-05 未开始（桥接/UI 需宿主 GUI）；T-12 Chrome、T-13 fixture、T-18 RT-07 解析、T-21 剩余用例；doctest 需 `RUSTDOCFLAGS` 带 macOS SDK |
+| 本周焦点 | 先收口 T-19–T-21 与预算偏差，再补 M0 桥接 |
 
 ---
 
