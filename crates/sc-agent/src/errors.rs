@@ -1,6 +1,18 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentError { pub code: &'static str, pub field: Option<String>, pub detail: Option<String> }
-impl AgentError { pub fn new(code: &'static str, field: Option<&str>) -> Self { Self { code, field: field.map(str::to_owned), detail: None } } }
+pub struct AgentError {
+    pub code: &'static str,
+    pub field: Option<String>,
+    pub detail: Option<String>,
+}
+impl AgentError {
+    pub fn new(code: &'static str, field: Option<&str>) -> Self {
+        Self {
+            code,
+            field: field.map(str::to_owned),
+            detail: None,
+        }
+    }
+}
 pub const AGENT_EMPTY_GOAL: &str = "agent.empty_goal";
 pub const AGENT_INVALID_CONFIG: &str = "agent.invalid_config";
 pub const AGENT_PLAN_TOO_LONG: &str = "agent.plan_too_long";

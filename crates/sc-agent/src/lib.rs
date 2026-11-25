@@ -3,10 +3,13 @@
 //! 本 crate 不做：不联网、不调模型、不写盘、不持有全局状态。
 
 mod errors;
+mod plan;
+mod runner;
 mod state;
 mod types;
 
 pub use errors::*;
-pub use state::{transition, AgentEvent, AgentState, TransitionLog};
+pub use plan::{plan_digest, validate_plan};
+pub use state::{AgentEvent, AgentState, TransitionLog, transition};
 pub use types::*;
 pub const AGENT_CONTRACT_VERSION: u32 = 1;
