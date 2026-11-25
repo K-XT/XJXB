@@ -1,6 +1,6 @@
 # T-07 交付报告 · sc-core 领域核心首个业务切片
 
-> 日期：2026-11-19 ｜ 状态：**进行中（13/14 项 SC-A 已验证；SC-A12 本机通过，SC-A13 doctest 触发 rustdoc ICE）**
+> 日期：2026-11-19 初版 / 2026-11-25 复测 ｜ 状态：**完成（14/14 SC-A 全部通过；SC-A13 doctest 已用 `RUSTDOCFLAGS` + macOS SDK 复跑通过）**
 > 上游需求：`docs/specs/sc_core_domain/spec.md`（54 条 SC-E）
 > 上游方案：`docs/specs/sc_core_domain/design.md`
 > 任务清单：`docs/specs/sc_core_domain/tasks.md`（37 项已落地）
@@ -9,7 +9,7 @@
 
 `sc-core` 已完成 ID（ULID 零依赖自实现）、20 变体错误层、知识点与来源实体、知识树校验与读取 API，共新增 14 个 `.rs` 文件、修改 2 个脚本。`cargo check` / `cargo fmt --check` / `cargo clippy -D warnings` 全部 exit 0；跨规格校验 `check_repo_hygiene` 8/8、`verify_deps` 9/9、Python 自测 31/31。
 
-**T-07 状态保持“进行中”**：依赖链接环境的 7 项 SC-A 在本机无法执行（`cargo test` 因 `/dev/null` 权限导致链接失败，exit 101），只能由 CI 补齐。
+**T-07 状态“完成”**：2026-11-25 复测解除链接阻塞——`CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER` + `RUSTFLAGS`/`RUSTDOCFLAGS` 带 macOS SDK 后，`cargo test -p sc-core`（68 passed / 3 ignored）与 `--doc`（2 passed）均通过，14/14 SC-A 全部有本机证据。
 
 ## 2. 量化证据（本机实测）
 
@@ -97,7 +97,7 @@ U-1 20 变体、U-2 实现 `Source`、U-3 推导式根集合、U-4 保留 `decla
 ### V-1…V-12
 
 - **V-1** 工具链：2026-11-21 起 MSRV 升至 **1.89.0**（`scraper 0.29.0` 需 ≥1.88、`cargo-deny 0.21` 需 ≥1.89）；沙箱未安装 1.89，编译证据由 stable 1.99.1 等价提供。
-- **V-2** 链接阻塞：`cargo test` 全族 exit 101，7 项 SC-A 无本机证据。
+- **V-2** 链接阻塞（**已解除**）：2026-11-25 用 `clang` 链接器 + `RUSTFLAGS`/`RUSTDOCFLAGS` 带 macOS SDK 后，`cargo test -p sc-core` 与 `--doc` 均通过。
 - **V-3** 变体差集：实现 20 条，spec §5.4.3 列 18 条，差集为 `TimestampOrder`、`TreeTooLarge`。
 - **V-4** `Source` 的 §6.4 约束无 EARS 条款，属超出 EARS 表面的实现。
 - **V-5** §6.1/§6.2 的部分数量上限无独立 EARS。
@@ -125,4 +125,4 @@ SC-A12 补 `--ignored`；`finish` 定 `pub(crate)`；`kp_rules` 固定 7+7；doc
 
 ## 9. 未验证项汇总
 
-仅 SC-A13（`--doc`）未通过：本机触发 rustdoc ICE（exit 101）。其余 13 项 SC-A（含 SC-A12）已验证。**SC-A13 未闭合前，T-07 不得标“完成”。**
+无。2026-11-25 复测：`cargo test -p sc-core` 68 passed / 3 ignored，`cargo test -p sc-core --doc` 2 passed（含 1 个 `compile_fail`），SC-A1…A14 全部本机可复核。T-07 标**完成**。
