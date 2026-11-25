@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use sc_index::api::{Index, IndexDoc, Query};
 use sc_parser::api::{ParseOptions, ParseOutcome, ParseRequest};
 use sc_tools::kpm::{CandidateInput, ExistingKp, KpMatchOutcome, MatchOptions};
-use sc_tools::tree::{Node, Outcome, TreeQuery, View, tree_query};
+use sc_tools::tree::{
+    AttachItem, Node, Outcome, PlanAttachArgs, TreeQuery, View, tree_plan_attach, tree_query,
+};
 use sc_tools::{KpExtractOptions, KpExtractOutcome, kp_extract};
 
 fn root() -> PathBuf {
@@ -157,4 +159,33 @@ fn demo_first_slice() {
         queried.nodes.iter().map(|n| n.depth).max().unwrap_or(0)
     );
     assert_eq!(queried.nodes.len(), 51);
+
+    let attach = match tree_plan_attach(
+        &view,
+        &PlanAttachArgs {
+            tree_version: view.tree_version,
+            plan_id: 1,
+            items: vec![AttachItem {
+                kp_id: "kp-demo-1".to_owned(),
+                parent_node_id: Some("fw-io-01-01".to_owned()),
+                new_node_id: "fw-io-01-01-01".to_owned(),
+                title: "增长实验".to_owned(),
+                order_key: 40,
+            }],
+            create_root: false,
+        },
+    ) {
+        Outcome::Ok(plan) => plan,
+        Outcome::Err(error) => panic!("tree_plan_attach {}", error.code),
+    };
+    println!(
+        "stage6 attach: steps={} new_nodes={} max_depth={} path={}",
+        attach.stats.steps_out,
+        attach.stats.new_nodes_out,
+        attach.stats.max_depth_after,
+        attach.steps[0].path.join(">")
+    );
+    assert_eq!(attach.steps[0].depth, 4);
+    assert_eq!(attach.new_nodes.len(), 1);
+    assert_eq!(attach.steps[0].kp_id, "kp-demo-1");
 }
