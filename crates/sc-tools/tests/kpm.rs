@@ -115,3 +115,54 @@ fn kpm_resolve_merge_and_undo() {
     assert!(matches!(sc_tools::kp_undo(&handle), UndoOutcome::Ok(_)));
     assert!(matches!(sc_tools::kp_undo(&handle), UndoOutcome::Err(_)));
 }
+
+#[test]
+fn kpm_rt05_batch_merge_three_sources() {
+    let inputs = [
+        input("机器学习", "k1", "机器学习 又称 ML"),
+        input("机器学习", "k2", "机器学习 又称 ML"),
+        input("机器学习", "k3", "机器学习 又称 ML"),
+    ];
+    let matched = sc_tools::kp_match(&inputs, &[], &MatchOptions::default());
+    let decisions = match matched {
+        KpMatchOutcome::Ok(value) => value.decisions,
+        KpMatchOutcome::Err(_) => panic!("match"),
+    };
+    let options = MatchOptions {
+        snapshot_id: Some(11),
+        ..MatchOptions::default()
+    };
+    match sc_tools::kp_resolve(&inputs, &[], &[], &decisions, &options) {
+        ResolveOutcome::Ok(result) => {
+            assert_eq!(result.actions.len(), 3);
+            assert_eq!(result.actions[0].action_kind.as_str(), "create");
+            assert_eq!(result.actions[1].action_kind.as_str(), "merge");
+            assert_eq!(result.actions[2].action_kind.as_str(), "merge");
+            assert_eq!(result.stats.kps_delta, 1);
+            assert_eq!(result.stats.sources_delta, 3);
+        }
+        ResolveOutcome::Err(_) => panic!("resolve"),
+    }
+}
+
+#[test]
+fn kpm_rt06_conflicting_edge() {
+    let inputs = [input("机器学习", "k2", "机器学习 错误 相反")];
+    let matched = sc_tools::kp_match(&inputs, &[existing("机器学习")], &MatchOptions::default());
+    let decisions = match matched {
+        KpMatchOutcome::Ok(value) => value.decisions,
+        KpMatchOutcome::Err(_) => panic!("match"),
+    };
+    let options = MatchOptions {
+        snapshot_id: Some(12),
+        ..MatchOptions::default()
+    };
+    match sc_tools::kp_resolve(&inputs, &[existing("机器学习")], &[], &decisions, &options) {
+        ResolveOutcome::Ok(result) => {
+            assert_eq!(result.edges.len(), 1);
+            assert_eq!(result.edges[0].edge_type.as_str(), "conflicting");
+            assert_ne!(result.edges[0].from_kp, result.edges[0].to_kp);
+        }
+        ResolveOutcome::Err(_) => panic!("resolve"),
+    }
+}

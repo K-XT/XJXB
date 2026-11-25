@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use super::rules;
 use super::types::*;
+use crate::kp::kp_normalize;
 use crate::{ToolError, ToolErrorSource};
 
 fn error(code: &'static str, field: Option<&str>) -> ToolError {
@@ -26,10 +28,6 @@ fn validate_options(options: &MatchOptions) -> Result<(), ToolError> {
         return Err(error(rules::KPM_INVALID_OPTION, Some("snapshot_id")));
     }
     Ok(())
-}
-
-fn edges_len(existing: &[ExistingKp]) -> usize {
-    existing.iter().map(|kp| kp.source_ids.len()).sum()
 }
 
 fn validate(
@@ -60,11 +58,13 @@ fn validate(
             _ => {}
         }
     }
-    if existing.len() > rules::MAX_SNAPSHOT_KPS
-        || edges_len(existing) > rules::MAX_SNAPSHOT_SOURCES
-        || candidates.len() > rules::MAX_SNAPSHOT_DECISIONS
+    if existing.len() > rules::MAX_SNAPSHOT_KPS || candidates.len() > rules::MAX_SNAPSHOT_DECISIONS
     {
         return Err(error(rules::KPM_SNAPSHOT_LIMIT, Some("snapshot")));
+    }
+    let sources: usize = existing.iter().map(|kp| kp.source_ids.len()).sum();
+    if sources > rules::MAX_SNAPSHOT_SOURCES {
+        return Err(error(rules::KPM_SNAPSHOT_LIMIT, Some("sources")));
     }
     for kp in existing {
         if kp.source_ids.len() > rules::MAX_SOURCES_PER_KP {
@@ -103,9 +103,10 @@ pub fn kp_resolve(
             });
         }
     }
-    let mut records = Vec::new();
-    for (index, decision) in decisions.iter().enumerate() {
-        records.push(DecisionRecord {
+    let records = decisions
+        .iter()
+        .enumerate()
+        .map(|(index, decision)| DecisionRecord {
             seq: index as u32,
             action_kind: ActionKind::Create,
             target_kp_id: decision.kp_id.clone().unwrap_or_default(),
@@ -114,8 +115,8 @@ pub fn kp_resolve(
             score: decision.score,
             reason: decision.reason,
             snapshot_id,
-        });
-    }
+        })
+        .collect::<Vec<_>>();
     let snapshot = Arc::new(KpSnapshot {
         snapshot_id,
         kps: existing.to_vec(),
@@ -128,6 +129,8 @@ pub fn kp_resolve(
         consumed: AtomicBool::new(false),
     };
     let mut actions = Vec::new();
+    let mut new_edges = Vec::new();
+    let mut created: BTreeMap<String, String> = BTreeMap::new();
     let mut stats = ResolveStats {
         candidates_in: candidates.len(),
         existing_in: existing.len(),
@@ -135,6 +138,12 @@ pub fn kp_resolve(
     };
     for (index, decision) in decisions.iter().enumerate() {
         let target = decision.kp_id.clone().unwrap_or_default();
+        let canonical = kp_normalize(&candidates[index].candidate.canonical_name);
+        let batch_target = if decision.class == MatchClass::New && options.merge_enabled {
+            created.get(&canonical).cloned()
+        } else {
+            None
+        };
         let action_kind = match decision.class {
             MatchClass::Same => {
                 stats.same_out += 1;
@@ -154,14 +163,22 @@ pub fn kp_resolve(
             }
             MatchClass::New => {
                 stats.new_out += 1;
-                ActionKind::Create
+                if batch_target.is_some() {
+                    ActionKind::Merge
+                } else {
+                    ActionKind::Create
+                }
             }
         };
         if action_kind == ActionKind::Create && candidates[index].kp_id.is_none() {
             return ResolveOutcome::Err(error(rules::KPM_MISSING_KP_ID, Some("kp_id")));
         }
-        let target_kp_id = if action_kind == ActionKind::Create {
-            candidates[index].kp_id.clone().unwrap_or_default()
+        let target_kp_id = if let Some(existing_id) = batch_target {
+            existing_id
+        } else if action_kind == ActionKind::Create {
+            let created_id = candidates[index].kp_id.clone().unwrap_or_default();
+            created.insert(canonical, created_id.clone());
+            created_id
         } else {
             target
         };
@@ -182,14 +199,21 @@ pub fn kp_resolve(
             decision.class,
             MatchClass::Related | MatchClass::Conflicting
         ) {
-            if !target_kp_id.is_empty()
-                && !edges
-                    .iter()
-                    .any(|edge| edge.from_kp == target_kp_id && edge.to_kp == target_kp_id)
-            {
-                stats.edges_delta += 1;
-            }
-            stats.kps_delta += 0;
+            let edge_type = if decision.class == MatchClass::Conflicting {
+                EdgeType::Conflicting
+            } else {
+                EdgeType::Related
+            };
+            let from = candidates[index]
+                .kp_id
+                .clone()
+                .unwrap_or_else(|| target_kp_id.clone());
+            new_edges.push(EdgeDraft {
+                from_kp: from,
+                to_kp: target_kp_id.clone(),
+                edge_type,
+            });
+            stats.edges_delta += 1;
         }
         if action_kind == ActionKind::Create {
             stats.kps_delta += 1;
@@ -198,6 +222,7 @@ pub fn kp_resolve(
     }
     ResolveOutcome::Ok(ResolveResult {
         actions,
+        edges: new_edges,
         snapshot,
         undo,
         decisions: records,

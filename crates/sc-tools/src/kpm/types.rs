@@ -203,6 +203,7 @@ pub struct UndoHandle {
 }
 pub struct ResolveResult {
     pub actions: Vec<ResolveAction>,
+    pub edges: Vec<EdgeDraft>,
     pub snapshot: Arc<KpSnapshot>,
     pub undo: UndoHandle,
     pub decisions: Vec<DecisionRecord>,
