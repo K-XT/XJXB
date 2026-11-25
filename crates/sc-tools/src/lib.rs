@@ -5,6 +5,7 @@
 mod contract;
 mod delegate;
 mod ingest_reg;
+pub mod kp;
 mod map;
 mod rules;
 mod validate;
@@ -15,4 +16,9 @@ pub use contract::{
     ToolOutcome, ToolResult, ToolStats, ToolWarning,
 };
 pub use delegate::{image_understand, invoke, source_ingest, source_parse};
+pub use kp::{
+    KP_EXTRACT_CONTRACT_VERSION, KpCandidate, KpExtractOptions, KpExtractOutcome, KpExtractResult,
+    kp_clamp_difficulty, kp_extract, kp_extract_validate_index, kp_extract_validate_outputs,
+    kp_normalize,
+};
 pub use rules::{DEFAULT_MAX_OBSERVATION_BLOCKS, DEFAULT_MAX_OBSERVATION_CHARS, tool_names};

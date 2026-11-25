@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+pub mod kp;
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
