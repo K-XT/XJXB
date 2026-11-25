@@ -24,6 +24,6 @@ pub use kp::{
 };
 pub use kpm::{
     CandidateInput, ExistingKp, KP_MATCH_CONTRACT_VERSION, KpMatchOutcome, MatchClass,
-    MatchOptions, ResolveOutcome, UndoOutcome,
+    MatchOptions, ResolveOutcome, UndoOutcome, kp_match, kp_resolve, kp_undo,
 };
 pub use rules::{DEFAULT_MAX_OBSERVATION_BLOCKS, DEFAULT_MAX_OBSERVATION_CHARS, tool_names};
