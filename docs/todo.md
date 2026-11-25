@@ -71,7 +71,7 @@
 | T-16 | `sc-index`：`jieba-rs` 分词 + 术语归一 + 倒排召回 | F4 | `sc-index` | 进行中 | `[■■■■■■■■□□]` 80% |
 | T-17 | 工具：`kp_match` / `kp_resolve`（三分类 + 快照 + 可撤销），跑通 RT-05/06 | F4 | `sc-tools` | 进行中 | `[■■■■■■■■■□]` 98% |
 | T-18 | 工具：`tree_query` / `tree_plan_attach` / `tree_attach` / `tree_reorg`，跑通 RT-07 | F5 | `sc-tools` | 进行中 | `[■■■■■■■■■□]` 95% |
-| T-19 | 种子大纲：3 个领域（互联网运营 / Python / 考研英语）三级目录 | F5 | `fixtures/framework` | 未开始 | `[□□□□□□□□□□]` 0% |
+| T-19 | 种子大纲：3 个领域（互联网运营 / Python / 考研英语）三级目录 | F5 | `fixtures/framework` | 进行中 | `[■■■■■■■■■□]` 95% |
 
 ### 2.4 Agent 运行时（第 4–5 周）
 
