@@ -1,0 +1,10 @@
+nodes=51
+roots=3
+topics=12
+leaves=36
+per_domain=io=17 py=17 ee=17
+depth_values=1,2,3
+max_depth=3
+order_step=10
+sha256=a5bab071497400b3b725723647241491679fa13a60394f43ee45f1ccc23257aa
+framework_bytes=4935
