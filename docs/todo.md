@@ -67,7 +67,7 @@
 | ID | 任务 | 对应 | crate | 状态 | 进度 |
 | --- | --- | --- | --- | --- | --- |
 | T-14 | 工具：`source_ingest` / `source_parse` / `image_understand` | F1 F2 | `sc-tools` | 进行中 | `[■■■■■■■■■□]` 90% |
-| T-15 | 工具：`kp_extract`（规范化名 + 别名 + 类型 + 难度），跑通 RT-04 | F3 | `sc-tools` | 未开始 | `[□□□□□□□□□□]` 0% |
+| T-15 | 工具：`kp_extract`（规范化名 + 别名 + 类型 + 难度），跑通 RT-04 | F3 | `sc-tools` | 进行中 | `[■■■■■■■■□□]` 80% |
 | T-16 | `sc-index`：`jieba-rs` 分词 + 术语归一 + 倒排召回 | F4 | `sc-index` | 未开始 | `[□□□□□□□□□□]` 0% |
 | T-17 | 工具：`kp_match` / `kp_resolve`（三分类 + 快照 + 可撤销），跑通 RT-05/06 | F4 | `sc-tools` | 未开始 | `[□□□□□□□□□□]` 0% |
 | T-18 | 工具：`tree_query` / `tree_plan_attach` / `tree_attach` / `tree_reorg`，跑通 RT-07 | F5 | `sc-tools` | 未开始 | `[□□□□□□□□□□]` 0% |
