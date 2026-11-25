@@ -329,3 +329,25 @@ fn ctx_error_details_none() {
     assert_eq!(error.field.as_deref(), Some("input"));
     assert!(error.detail.is_none());
 }
+#[rustfmt::skip]
+#[test]
+fn ctx_rt12_bytes() {
+    let budget = ContextBudget::default();
+    let input = ContextInput {
+        system: "s".repeat(20_000),
+        brief: "b".repeat(45_000),
+        observations: vec![ObservationView { step: 1, tool: String::new(), status: String::new(), code: None, text: "o".repeat(300_000) }],
+        retrieval: vec![RetrievalView { source_id: String::new(), text: "r".repeat(120_000) }],
+        output_reserve_bytes: 12_800,
+    };
+    let plan = match plan_compression(&input, &budget) { Ok(value) => value, Err(error) => panic!("{}", error.code) };
+    assert_eq!(plan.records.len(), 3);
+    let view = match compress(&input, &budget, &plan) { Ok(value) => value, Err(error) => panic!("{}", error.code) };
+    println!("rt12 bytes_used={} system={} brief={} obs={} ret={}", view.bytes_used, view.system.len(), view.brief.len(), view.observations[0].text.len(), view.retrieval[0].text.len());
+    assert_eq!(view.bytes_used, 314_400);
+    assert_eq!(view.system.len(), 20_000);
+    assert_eq!(view.brief.len(), 25_600);
+    assert_eq!(view.observations[0].text.len(), 176_000);
+    assert_eq!(view.retrieval[0].text.len(), 80_000);
+    assert!(view.truncated);
+}
