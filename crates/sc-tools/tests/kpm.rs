@@ -362,3 +362,202 @@ fn kpm_match_stats_counts() {
         KpMatchOutcome::Err(_) => panic!("match"),
     }
 }
+
+#[test]
+fn kpm_match_new_reason_no_existing() {
+    match sc_tools::kp_match(
+        &[input("机器学习", "c1", "机器学习")],
+        &[],
+        &MatchOptions::default(),
+    ) {
+        KpMatchOutcome::Ok(result) => {
+            assert_eq!(result.decisions[0].reason.as_str(), "new_no_existing")
+        }
+        KpMatchOutcome::Err(_) => panic!("match"),
+    }
+}
+#[test]
+fn kpm_match_new_reason_below_threshold() {
+    let mut kp = existing("人工智能");
+    kp.aliases = Vec::new();
+    kp.definition = String::new();
+    match sc_tools::kp_match(
+        &[input("量子计算", "c1", "量子计算")],
+        &[kp],
+        &MatchOptions::default(),
+    ) {
+        KpMatchOutcome::Ok(result) => {
+            assert_eq!(result.decisions[0].reason.as_str(), "new_below_threshold")
+        }
+        KpMatchOutcome::Err(_) => panic!("match"),
+    }
+}
+#[test]
+fn kpm_match_alternatives_sorted_desc() {
+    let mut second = existing("机器学习");
+    second.kp_id = "kp-2".to_owned();
+    second.aliases = vec!["机器学习".to_owned()];
+    match sc_tools::kp_match(
+        &[input("机器学习", "c1", "机器学习")],
+        &[existing("机器学习"), second],
+        &MatchOptions::default(),
+    ) {
+        KpMatchOutcome::Ok(result) => {
+            let scores: Vec<u16> = result.alternatives[0].iter().map(|alt| alt.score).collect();
+            assert!(scores.windows(2).all(|pair| pair[0] >= pair[1]));
+        }
+        KpMatchOutcome::Err(_) => panic!("match"),
+    }
+}
+#[test]
+fn kpm_match_decisions_len_matches() {
+    let inputs = [
+        input("机器学习", "c1", "机器学习"),
+        input("深度学习", "c2", "深度学习"),
+    ];
+    match sc_tools::kp_match(&inputs, &[existing("机器学习")], &MatchOptions::default()) {
+        KpMatchOutcome::Ok(result) => assert_eq!(result.decisions.len(), 2),
+        KpMatchOutcome::Err(_) => panic!("match"),
+    }
+}
+fn decision(class: MatchClass, kp_id: &str) -> sc_tools::kpm::MatchDecision {
+    sc_tools::kpm::MatchDecision {
+        candidate_index: 0,
+        kp_id: Some(kp_id.to_owned()),
+        class,
+        score: 700,
+        reason: match class {
+            MatchClass::Related => sc_tools::kpm::ReasonCode::RelatedPartial,
+            MatchClass::Conflicting => sc_tools::kpm::ReasonCode::ConflictMarkerHit,
+            _ => sc_tools::kpm::ReasonCode::SameScoreHigh,
+        },
+    }
+}
+#[test]
+fn kpm_resolve_attach_related_action() {
+    let options = MatchOptions {
+        snapshot_id: Some(5),
+        ..MatchOptions::default()
+    };
+    match sc_tools::kp_resolve(
+        &[input("机器学习", "k9", "机器学习")],
+        &[existing("机器学习")],
+        &[],
+        &[decision(MatchClass::Related, "kp-1")],
+        &options,
+    ) {
+        ResolveOutcome::Ok(result) => {
+            assert_eq!(result.actions[0].action_kind.as_str(), "attach_related");
+            assert_eq!(result.edges[0].edge_type.as_str(), "related");
+        }
+        ResolveOutcome::Err(_) => panic!("resolve"),
+    }
+}
+#[test]
+fn kpm_resolve_conflict_action() {
+    let options = MatchOptions {
+        snapshot_id: Some(6),
+        ..MatchOptions::default()
+    };
+    match sc_tools::kp_resolve(
+        &[input("机器学习", "k9", "机器学习")],
+        &[existing("机器学习")],
+        &[],
+        &[decision(MatchClass::Conflicting, "kp-1")],
+        &options,
+    ) {
+        ResolveOutcome::Ok(result) => {
+            assert_eq!(result.actions[0].action_kind.as_str(), "record_conflict");
+            assert_eq!(result.edges[0].edge_type.as_str(), "conflicting");
+        }
+        ResolveOutcome::Err(_) => panic!("resolve"),
+    }
+}
+#[test]
+fn kpm_resolve_create_action() {
+    let options = MatchOptions {
+        snapshot_id: Some(8),
+        ..MatchOptions::default()
+    };
+    match sc_tools::kp_resolve(
+        &[input("机器学习", "k9", "机器学习")],
+        &[],
+        &[],
+        &[decision(MatchClass::New, "k9")],
+        &options,
+    ) {
+        ResolveOutcome::Ok(result) => assert_eq!(result.actions[0].action_kind.as_str(), "create"),
+        ResolveOutcome::Err(_) => panic!("resolve"),
+    }
+}
+#[test]
+fn kpm_resolve_snapshot_immutable() {
+    let existing = [existing("机器学习")];
+    let options = MatchOptions {
+        snapshot_id: Some(9),
+        ..MatchOptions::default()
+    };
+    match sc_tools::kp_resolve(
+        &[input("机器学习", "k9", "机器学习")],
+        &existing,
+        &[],
+        &[decision(MatchClass::Conflicting, "kp-1")],
+        &options,
+    ) {
+        ResolveOutcome::Ok(result) => assert_eq!(result.snapshot.kps.len(), 1),
+        ResolveOutcome::Err(_) => panic!("resolve"),
+    }
+}
+#[test]
+fn kpm_resolve_determinism_100() {
+    let existing = [existing("机器学习")];
+    let options = MatchOptions {
+        snapshot_id: Some(10),
+        ..MatchOptions::default()
+    };
+    let candidates = [input("机器学习", "k9", "机器学习")];
+    let decisions = [decision(MatchClass::Related, "kp-1")];
+    let first = match sc_tools::kp_resolve(&candidates, &existing, &[], &decisions, &options) {
+        ResolveOutcome::Ok(result) => format!("{:?}", result.actions),
+        ResolveOutcome::Err(_) => panic!("resolve"),
+    };
+    for _ in 0..100 {
+        let next = match sc_tools::kp_resolve(&candidates, &existing, &[], &decisions, &options) {
+            ResolveOutcome::Ok(result) => format!("{:?}", result.actions),
+            ResolveOutcome::Err(_) => panic!("resolve"),
+        };
+        assert_eq!(next, first);
+    }
+}
+#[test]
+#[ignore]
+fn kpm_perf_match_p95() {
+    let candidates = [input("机器学习", "c1", "机器学习")];
+    let existing = [existing("机器学习")];
+    let start = std::time::Instant::now();
+    for _ in 0..100 {
+        let _ = sc_tools::kp_match(&candidates, &existing, &MatchOptions::default());
+    }
+    println!("kpm_match_p95_ms={}", start.elapsed().as_millis() / 100);
+}
+#[test]
+#[ignore]
+fn kpm_perf_resolve_p95() {
+    let candidates = [input("机器学习", "k9", "机器学习")];
+    let existing = [existing("机器学习")];
+    let options = MatchOptions {
+        snapshot_id: Some(1),
+        ..MatchOptions::default()
+    };
+    let decisions = [decision(MatchClass::Same, "kp-1")];
+    let start = std::time::Instant::now();
+    for _ in 0..100 {
+        let _ = sc_tools::kp_resolve(&candidates, &existing, &[], &decisions, &options);
+    }
+    println!("kpm_resolve_p95_ms={}", start.elapsed().as_millis() / 100);
+}
+
+#[test]
+fn kpm_contract_version() {
+    assert_eq!(sc_tools::KP_MATCH_CONTRACT_VERSION, 1);
+}

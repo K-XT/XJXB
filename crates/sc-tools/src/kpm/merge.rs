@@ -52,7 +52,7 @@ fn validate(
             return Err(error(rules::KPM_INVALID_VALUE, Some("decisions")));
         }
         match &decision.kp_id {
-            Some(kp_id) if !ids.contains(kp_id.as_str()) => {
+            Some(kp_id) if decision.class != MatchClass::New && !ids.contains(kp_id.as_str()) => {
                 return Err(error(rules::KPM_MISSING_KP_ID, Some("kp_id")));
             }
             _ => {}
