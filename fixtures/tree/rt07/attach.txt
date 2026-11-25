@@ -1,0 +1,3 @@
+version=1
+item=kp1 parent=root new=leaf1 title=Leaf1 order=2
+item=kp2 parent=leaf1 new=leaf2 title=Leaf2 order=3

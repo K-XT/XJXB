@@ -1,0 +1,3 @@
+version=1
+node=root parent=none title=Root depth=0 order=0
+node=child parent=root title=Child depth=1 order=1

@@ -35,8 +35,14 @@ pub fn tree_reorg(view: &View, args: &ReorgArgs) -> Outcome<ReorgResult> {
                     if !nodes.iter().any(|node| node.node_id == *parent) { return Outcome::Err(err(TreeErrorCode::PARENT_MISSING, Some("new_parent_id"))); }
                     if parent == node_id { return Outcome::Err(err(TreeErrorCode::CYCLE_DETECTED, Some("new_parent_id"))); }
                 }
-                nodes[index].parent_id = new_parent_id.clone(); if let Some(value) = order_key { nodes[index].order_key = *value; }
-                moved.push(node_id.clone()); changed = true;
+                let same_parent = nodes[index].parent_id == *new_parent_id;
+                let same_order = order_key.is_none_or(|value| nodes[index].order_key == value);
+                if !(same_parent && same_order) {
+                    nodes[index].parent_id = new_parent_id.clone();
+                    if let Some(value) = order_key { nodes[index].order_key = *value; }
+                    moved.push(node_id.clone());
+                    changed = true;
+                }
             }
             ReorgOp::Merge { source_node_id, target_node_id } => {
                 if source_node_id == target_node_id { return Outcome::Err(err(TreeErrorCode::INVALID_OPTION, Some("merge"))); }
