@@ -2,6 +2,7 @@ use super::rules;
 use super::types::*;
 use crate::kp::kp_normalize;
 use crate::{ToolError, ToolErrorSource};
+use std::collections::BTreeSet;
 
 fn error(code: &'static str, field: Option<&str>) -> ToolError {
     ToolError {
@@ -12,28 +13,23 @@ fn error(code: &'static str, field: Option<&str>) -> ToolError {
         limit: None,
     }
 }
-
-fn validate_options(options: &MatchOptions) -> Result<(), ToolError> {
-    if !(1..=rules::MAX_ALTERNATIVES).contains(&options.max_alternatives) {
-        return Err(error(rules::KPM_INVALID_OPTION, Some("max_alternatives")));
-    }
-    if options.same_threshold > 1000 || options.related_threshold > options.same_threshold {
-        return Err(error(rules::KPM_INVALID_OPTION, Some("thresholds")));
-    }
-    Ok(())
+fn valid(value: &str, max: usize) -> bool {
+    let text = value.trim();
+    !text.is_empty() && text.chars().count() <= max
 }
-
-fn valid_text(value: &str, max: usize) -> bool {
-    let trimmed = value.trim();
-    !trimmed.is_empty() && trimmed.chars().count() <= max
+fn options_valid(options: &MatchOptions) -> bool {
+    (1..=rules::MAX_ALTERNATIVES).contains(&options.max_alternatives)
+        && options.same_threshold <= 1000
+        && options.related_threshold <= options.same_threshold
 }
-
 fn validate(
     candidates: &[CandidateInput],
     existing: &[ExistingKp],
     options: &MatchOptions,
 ) -> Result<(), ToolError> {
-    validate_options(options)?;
+    if !options_valid(options) {
+        return Err(error(rules::KPM_INVALID_OPTION, Some("options")));
+    }
     if candidates.is_empty() {
         return Err(error(rules::KPM_EMPTY_CANDIDATES, None));
     }
@@ -44,32 +40,33 @@ fn validate(
         return Err(error(rules::KPM_LIMIT_EXCEEDED, Some("existing")));
     }
     for candidate in candidates {
-        if !valid_text(&candidate.source_id, rules::MAX_SOURCE_CHARS) {
+        if !valid(&candidate.source_id, rules::MAX_SOURCE_CHARS) {
             return Err(error(rules::KPM_INVALID_VALUE, Some("source_id")));
         }
-        if !valid_text(&candidate.quote, rules::MAX_QUOTE_CHARS) {
+        if !valid(&candidate.quote, rules::MAX_QUOTE_CHARS) {
             return Err(error(rules::KPM_INVALID_VALUE, Some("quote")));
         }
-        match &candidate.kp_id {
-            Some(id) if !valid_text(id, rules::MAX_SOURCE_CHARS) => {
-                return Err(error(rules::KPM_INVALID_VALUE, Some("kp_id")));
-            }
-            _ => {}
+        if candidate
+            .kp_id
+            .as_deref()
+            .is_some_and(|id| !valid(id, rules::MAX_SOURCE_CHARS))
+        {
+            return Err(error(rules::KPM_INVALID_VALUE, Some("kp_id")));
         }
-        if !valid_text(
+        if !valid(
             &candidate.candidate.canonical_name,
             rules::MAX_CANONICAL_CHARS,
         ) {
             return Err(error(rules::KPM_INVALID_VALUE, Some("canonical_name")));
         }
     }
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     for kp in existing {
         if !seen.insert(kp.kp_id.as_str()) {
             return Err(error(rules::KPM_DUPLICATE_ID, Some("kp_id")));
         }
-        if !valid_text(&kp.kp_id, rules::MAX_SOURCE_CHARS)
-            || !valid_text(&kp.canonical_name, rules::MAX_CANONICAL_CHARS)
+        if !valid(&kp.kp_id, rules::MAX_SOURCE_CHARS)
+            || !valid(&kp.canonical_name, rules::MAX_CANONICAL_CHARS)
             || kp.aliases.len() > rules::MAX_ALIASES
         {
             return Err(error(rules::KPM_INVALID_VALUE, Some("existing")));
@@ -77,14 +74,13 @@ fn validate(
     }
     Ok(())
 }
-
 fn score(candidate: &CandidateInput, kp: &ExistingKp) -> (u16, bool) {
     let name = kp_normalize(&candidate.candidate.canonical_name);
     let existing_name = kp_normalize(&kp.canonical_name);
     let exact = name == existing_name;
-    let mut score = if exact { rules::WEIGHT_NAME } else { 0 };
+    let mut value = if exact { rules::WEIGHT_NAME } else { 0 };
     if exact || kp.aliases.iter().any(|alias| kp_normalize(alias) == name) {
-        score = score.saturating_add(rules::WEIGHT_ALIAS);
+        value = value.saturating_add(rules::WEIGHT_ALIAS);
     }
     let definition = kp_normalize(&kp.definition);
     if !definition.is_empty()
@@ -92,14 +88,13 @@ fn score(candidate: &CandidateInput, kp: &ExistingKp) -> (u16, bool) {
             .split(' ')
             .any(|word| word.chars().count() >= 2 && definition.contains(word))
     {
-        score = score.saturating_add(rules::WEIGHT_DEFINITION);
+        value = value.saturating_add(rules::WEIGHT_DEFINITION);
     }
     if candidate.candidate.kp_type == kp.kp_type {
-        score = score.saturating_add(rules::WEIGHT_TYPE);
+        value = value.saturating_add(rules::WEIGHT_TYPE);
     }
-    (score.min(rules::SCORE_MAX), exact)
+    (value.min(rules::SCORE_MAX), exact)
 }
-
 fn marker_hit(candidate: &CandidateInput) -> bool {
     let text = kp_normalize(&format!(
         "{} {}",
@@ -109,9 +104,8 @@ fn marker_hit(candidate: &CandidateInput) -> bool {
         .iter()
         .any(|marker| text.contains(marker))
 }
-
 fn classify(
-    score: u16,
+    value: u16,
     exact: bool,
     marker: bool,
     existing_len: usize,
@@ -120,13 +114,13 @@ fn classify(
     if marker {
         return (MatchClass::Conflicting, ReasonCode::ConflictMarkerHit);
     }
-    if exact && score >= options.same_threshold {
+    if exact && value >= options.same_threshold {
         return (MatchClass::Same, ReasonCode::SameNameExact);
     }
-    if score >= options.same_threshold {
+    if value >= options.same_threshold {
         return (MatchClass::Same, ReasonCode::SameScoreHigh);
     }
-    if score >= options.related_threshold {
+    if value >= options.related_threshold {
         return (MatchClass::Related, ReasonCode::RelatedPartial);
     }
     if existing_len == 0 {
@@ -135,7 +129,6 @@ fn classify(
         (MatchClass::New, ReasonCode::NewBelowThreshold)
     }
 }
-
 pub fn kp_match(
     candidates: &[CandidateInput],
     existing: &[ExistingKp],

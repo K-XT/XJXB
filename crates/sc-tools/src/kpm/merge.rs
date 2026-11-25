@@ -1,11 +1,10 @@
-use std::collections::BTreeMap;
-use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-
 use super::rules;
 use super::types::*;
 use crate::kp::kp_normalize;
 use crate::{ToolError, ToolErrorSource};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 fn error(code: &'static str, field: Option<&str>) -> ToolError {
     ToolError {
@@ -16,27 +15,21 @@ fn error(code: &'static str, field: Option<&str>) -> ToolError {
         limit: None,
     }
 }
-
-fn validate_options(options: &MatchOptions) -> Result<(), ToolError> {
-    if !(1..=rules::MAX_ALTERNATIVES).contains(&options.max_alternatives) {
-        return Err(error(rules::KPM_INVALID_OPTION, Some("max_alternatives")));
-    }
-    if options.same_threshold > 1000 || options.related_threshold > options.same_threshold {
-        return Err(error(rules::KPM_INVALID_OPTION, Some("thresholds")));
-    }
-    if options.snapshot_id.is_none() {
-        return Err(error(rules::KPM_INVALID_OPTION, Some("snapshot_id")));
-    }
-    Ok(())
+fn options_valid(options: &MatchOptions) -> bool {
+    (1..=rules::MAX_ALTERNATIVES).contains(&options.max_alternatives)
+        && options.same_threshold <= 1000
+        && options.related_threshold <= options.same_threshold
+        && options.snapshot_id.is_some()
 }
-
 fn validate(
     candidates: &[CandidateInput],
     existing: &[ExistingKp],
     decisions: &[MatchDecision],
     options: &MatchOptions,
 ) -> Result<(), ToolError> {
-    validate_options(options)?;
+    if !options_valid(options) {
+        return Err(error(rules::KPM_INVALID_OPTION, Some("options")));
+    }
     if candidates.is_empty() {
         return Err(error(rules::KPM_EMPTY_CANDIDATES, None));
     }
@@ -46,25 +39,26 @@ fn validate(
     let ids = existing
         .iter()
         .map(|kp| kp.kp_id.as_str())
-        .collect::<std::collections::BTreeSet<_>>();
+        .collect::<BTreeSet<_>>();
     for (index, decision) in decisions.iter().enumerate() {
         if decision.candidate_index != index {
             return Err(error(rules::KPM_INVALID_VALUE, Some("decisions")));
         }
-        match &decision.kp_id {
-            Some(kp_id) if decision.class != MatchClass::New && !ids.contains(kp_id.as_str()) => {
-                return Err(error(rules::KPM_MISSING_KP_ID, Some("kp_id")));
-            }
-            _ => {}
+        if decision.class != MatchClass::New
+            && decision
+                .kp_id
+                .as_deref()
+                .is_some_and(|id| !ids.contains(id))
+        {
+            return Err(error(rules::KPM_MISSING_KP_ID, Some("kp_id")));
         }
     }
-    if existing.len() > rules::MAX_SNAPSHOT_KPS || candidates.len() > rules::MAX_SNAPSHOT_DECISIONS
+    let sources: usize = existing.iter().map(|kp| kp.source_ids.len()).sum();
+    if existing.len() > rules::MAX_SNAPSHOT_KPS
+        || candidates.len() > rules::MAX_SNAPSHOT_DECISIONS
+        || sources > rules::MAX_SNAPSHOT_SOURCES
     {
         return Err(error(rules::KPM_SNAPSHOT_LIMIT, Some("snapshot")));
-    }
-    let sources: usize = existing.iter().map(|kp| kp.source_ids.len()).sum();
-    if sources > rules::MAX_SNAPSHOT_SOURCES {
-        return Err(error(rules::KPM_SNAPSHOT_LIMIT, Some("sources")));
     }
     for kp in existing {
         if kp.source_ids.len() > rules::MAX_SOURCES_PER_KP {
@@ -81,7 +75,6 @@ fn validate(
     }
     Ok(())
 }
-
 pub fn kp_resolve(
     candidates: &[CandidateInput],
     existing: &[ExistingKp],
