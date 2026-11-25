@@ -1,0 +1,4 @@
+# RT-12 trace plan placeholder
+steps=12
+observations=9
+retrieval=3
