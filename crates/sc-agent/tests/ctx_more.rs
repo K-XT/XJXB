@@ -351,3 +351,28 @@ fn ctx_rt12_bytes() {
     assert_eq!(view.retrieval[0].text.len(), 80_000);
     assert!(view.truncated);
 }
+#[rustfmt::skip]
+#[test]
+fn ctx_compress_failed_oversized() {
+    let budget = ContextBudget::default();
+    let input = ContextInput { system: "s".to_owned(), brief: String::new(), observations: vec![ObservationView { step: 1, tool: "t".repeat(200_000), status: String::new(), code: None, text: "o".to_owned() }], retrieval: Vec::new(), output_reserve_bytes: 0 };
+    let plan = match plan_compression(&input, &budget) { Ok(value) => value, Err(error) => panic!("{}", error.code) };
+    let error = compress(&input, &budget, &plan);
+    assert_eq!(code(&error), Some(sc_agent::context::CTX_COMPRESS_FAILED));
+}
+#[rustfmt::skip]
+#[test]
+fn ctx_rt12_fixture_shape() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/replay/rt12");
+    let system = std::fs::read_to_string(root.join("system-rt12.txt")).unwrap_or_else(|_| panic!("system"));
+    let brief = std::fs::read_to_string(root.join("brief-rt12.txt")).unwrap_or_else(|_| panic!("brief"));
+    let pool = std::fs::read_to_string(root.join("context-80k.txt")).unwrap_or_else(|_| panic!("pool"));
+    let retrieval = std::fs::read_to_string(root.join("retrieval-rt12.txt")).unwrap_or_else(|_| panic!("retrieval"));
+    let trace = std::fs::read_to_string(root.join("trace-rt12.txt")).unwrap_or_else(|_| panic!("trace"));
+    assert_eq!(system.len(), 20_000);
+    assert_eq!(brief.len(), 45_000);
+    assert!(pool.len() >= 300_000);
+    assert!(retrieval.len() >= 120_000);
+    assert_eq!(retrieval.lines().count(), 50);
+    assert_eq!(trace.lines().filter(|line| line.starts_with("step ")).count(), 12);
+}

@@ -1,4 +1,12 @@
-# RT-12 trace plan placeholder
-steps=12
-observations=9
-retrieval=3
+step 1 1 echo ok - slice=0..20000
+step 2 2 echo ok - slice=20000..20000
+step 3 3 echo ok - slice=40000..20000
+step 4 4 echo ok - slice=60000..20000
+step 5 5 echo ok - slice=80000..20000
+step 6 6 echo ok - slice=100000..20000
+step 7 7 echo ok - slice=120000..20000
+step 8 8 echo ok - slice=140000..20000
+step 9 9 echo ok - slice=160000..20000
+step 10 10 echo ok - slice=180000..20000
+step 11 11 echo ok - slice=200000..20000
+step 12 12 echo ok - slice=220000..20000
