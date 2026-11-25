@@ -17,6 +17,7 @@ fn ag_perf_trace_digest_p95() {
     let trace = sc_agent::AgentTrace {
         run_id: "r".to_owned(),
         plan_id: "p".to_owned(),
+        goal: "g".to_owned(),
         start: AgentState::Done,
         state: AgentState::Done,
         plan: None,

@@ -133,7 +133,11 @@ fn ag_confirm_resume() {
     assert_eq!(trace.state, AgentState::AwaitingUser);
     match agent.resume(trace, UserDecision::Confirm, &mut ports) {
         AgentOutcome::Ok(trace) => {
-            assert_eq!(trace.state, AgentState::Executing);
+            assert_eq!(trace.state, AgentState::Done);
+            assert_eq!(
+                trace.termination,
+                Some(sc_agent::TerminationReason::GoalReached)
+            );
             assert_eq!(trace.steps.len(), 1);
         }
         AgentOutcome::Err(error) => panic!("{}", error.code),

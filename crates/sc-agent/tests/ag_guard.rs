@@ -218,7 +218,7 @@ impl CancelSignal for Cancel { fn is_cancelled(&self) -> bool { self.0 } }
 struct ConfirmTools;
 #[rustfmt::skip]
 impl ToolPort for ConfirmTools {
-    fn catalog(&self) -> &[ToolMeta] { &[ToolMeta { name: "danger", confirm_required: true }] }
+    fn catalog(&self) -> &[ToolMeta] { &[ToolMeta { name: "danger", confirm_required: true }, ToolMeta { name: "echo", confirm_required: false }] }
     fn call(&mut self, _: &ToolCall) -> Observation { Observation { status: ObservationStatus::Ok, code: None, detail: None, text_chars: 1, truncated: false } }
 }
 #[rustfmt::skip]
@@ -492,6 +492,22 @@ fn ag_guard_resume_confirm() {
             assert_eq!(trace.steps[0].call.name, "danger");
         }
         AgentOutcome::Err(_) => panic!("confirm"),
+    }
+}
+#[rustfmt::skip]
+#[test]
+fn ag_guard_resume_continues() {
+    let (mut agent, trace) = await_trace();
+    let mut gw = Gateway(VecDeque::from(vec![GatewayReply::Call(call("echo"), false), GatewayReply::Finish]));
+    let mut tools = ConfirmTools; let mut budget = Budget(true); let clock = Clock(false);
+    let mut ports = PortSet { gateway: &mut gw, tools: &mut tools, budget: &mut budget, clock: &clock, cancel: &NoCancel };
+    match agent.resume(trace, UserDecision::Confirm, &mut ports) {
+        AgentOutcome::Ok(trace) => {
+            assert_eq!(trace.steps.len(), 2);
+            assert_eq!(trace.steps[1].call.name, "echo");
+            assert_eq!(trace.state, AgentState::Done);
+        }
+        AgentOutcome::Err(error) => panic!("{}", error.code),
     }
 }
 #[rustfmt::skip]

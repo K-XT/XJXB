@@ -101,7 +101,7 @@ pub enum TerminationReason {
 #[rustfmt::skip]
 #[derive(Debug, Clone, PartialEq, Eq)] pub struct AgentStep { pub seq: u8, pub round: u8, pub call: ToolCall, pub observation: Observation }
 #[rustfmt::skip]
-#[derive(Debug, Clone, PartialEq, Eq)] pub struct AgentTrace { pub run_id: String, pub plan_id: String, pub start: AgentState, pub state: AgentState, pub plan: Option<Plan>, pub steps: Vec<AgentStep>, pub reflections: Vec<ReflectRecord>, pub blocked: Vec<BlockedCall>, pub pending: Option<PendingCall>, pub termination: Option<TerminationReason>, pub transition_log: Vec<crate::state::TransitionLog>, pub bytes_used: u32 }
+#[derive(Debug, Clone, PartialEq, Eq)] pub struct AgentTrace { pub run_id: String, pub plan_id: String, pub goal: String, pub start: AgentState, pub state: AgentState, pub plan: Option<Plan>, pub steps: Vec<AgentStep>, pub reflections: Vec<ReflectRecord>, pub blocked: Vec<BlockedCall>, pub pending: Option<PendingCall>, pub termination: Option<TerminationReason>, pub transition_log: Vec<crate::state::TransitionLog>, pub bytes_used: u32 }
 #[allow(clippy::large_enum_variant)]
 #[rustfmt::skip]
 #[derive(Debug, Clone, PartialEq, Eq)] pub enum AgentOutcome { Ok(AgentTrace), Err(crate::errors::AgentError) }
