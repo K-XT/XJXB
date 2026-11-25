@@ -260,3 +260,105 @@ fn kpm_concurrency_8() {
         assert_eq!(handle.join().unwrap_or_else(|_| panic!("thread")), serial);
     }
 }
+
+#[test]
+fn kpm_match_related_partial() {
+    let mut kp = existing("人工智能");
+    kp.aliases = vec!["机器学习".to_owned()];
+    kp.definition = "机器学习是人工智能的分支".to_owned();
+    match sc_tools::kp_match(
+        &[input("机器学习", "c1", "机器学习")],
+        &[kp],
+        &MatchOptions::default(),
+    ) {
+        KpMatchOutcome::Ok(result) => assert_eq!(result.decisions[0].class, MatchClass::Related),
+        KpMatchOutcome::Err(_) => panic!("match"),
+    }
+}
+#[test]
+fn kpm_match_same_threshold_override() {
+    let options = MatchOptions {
+        same_threshold: 1000,
+        related_threshold: 600,
+        ..MatchOptions::default()
+    };
+    let mut kp = existing("人工智能");
+    kp.aliases = vec!["机器学习".to_owned()];
+    kp.definition = "机器学习是人工智能的分支".to_owned();
+    match sc_tools::kp_match(&[input("机器学习", "c1", "机器学习")], &[kp], &options) {
+        KpMatchOutcome::Ok(result) => assert_eq!(result.decisions[0].class, MatchClass::Related),
+        KpMatchOutcome::Err(_) => panic!("match"),
+    }
+}
+#[test]
+fn kpm_match_alternatives_bounded() {
+    let mut second = existing("机器学习");
+    second.kp_id = "kp-2".to_owned();
+    let options = MatchOptions {
+        max_alternatives: 1,
+        ..MatchOptions::default()
+    };
+    match sc_tools::kp_match(
+        &[input("机器学习", "c1", "机器学习")],
+        &[existing("机器学习"), second],
+        &options,
+    ) {
+        KpMatchOutcome::Ok(result) => assert!(result.alternatives[0].len() <= 1),
+        KpMatchOutcome::Err(_) => panic!("match"),
+    }
+}
+#[test]
+fn kpm_resolve_merge_disabled_creates() {
+    let inputs = [input("机器学习", "k9", "机器学习")];
+    let matched = sc_tools::kp_match(&inputs, &[existing("机器学习")], &MatchOptions::default());
+    let decisions = match matched {
+        KpMatchOutcome::Ok(value) => value.decisions,
+        KpMatchOutcome::Err(_) => panic!("match"),
+    };
+    let options = MatchOptions {
+        merge_enabled: false,
+        snapshot_id: Some(3),
+        ..MatchOptions::default()
+    };
+    match sc_tools::kp_resolve(&inputs, &[existing("机器学习")], &[], &decisions, &options) {
+        ResolveOutcome::Ok(result) => {
+            assert_eq!(result.actions[0].action_kind.as_str(), "create");
+            assert_eq!(result.stats.kps_delta, 1);
+        }
+        ResolveOutcome::Err(_) => panic!("resolve"),
+    }
+}
+#[test]
+fn kpm_resolve_missing_kp_id() {
+    let mut inputs = [input("机器学习", "k9", "机器学习")];
+    inputs[0].kp_id = None;
+    let matched = sc_tools::kp_match(&inputs, &[], &MatchOptions::default());
+    let decisions = match matched {
+        KpMatchOutcome::Ok(value) => value.decisions,
+        KpMatchOutcome::Err(_) => panic!("match"),
+    };
+    let options = MatchOptions {
+        snapshot_id: Some(4),
+        ..MatchOptions::default()
+    };
+    assert!(matches!(
+        sc_tools::kp_resolve(&inputs, &[], &[], &decisions, &options),
+        ResolveOutcome::Err(_)
+    ));
+}
+#[test]
+fn kpm_match_stats_counts() {
+    let existing = [existing("机器学习")];
+    let candidates = [
+        input("机器学习", "c1", "机器学习"),
+        input("量子计算", "c2", "量子计算"),
+    ];
+    match sc_tools::kp_match(&candidates, &existing, &MatchOptions::default()) {
+        KpMatchOutcome::Ok(result) => {
+            assert_eq!(result.stats.candidates_in, 2);
+            assert_eq!(result.stats.same_out, 1);
+            assert_eq!(result.stats.new_out, 1);
+        }
+        KpMatchOutcome::Err(_) => panic!("match"),
+    }
+}
