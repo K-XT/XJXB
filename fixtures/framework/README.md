@@ -16,7 +16,7 @@ UTF-8 / LF；首行 `version=1`；`#` 开头为注释；每条记录 6 字段，
 与 `fixtures/tree/rt07` 物理隔离，不互相覆盖。
 
 ## 禁用词
-URL/域名、`api_key`/`apiKey`/`createWorkBuddyCloud`/`/.cloud/llm/`、绝对路径、emoji、控制字符、全角空格、机构/讲师/品牌名、真题原文。
+URL/域名、云调用红线词（见 scripts/scverify/contracts.py 的 CLOUD_KEYWORDS）、绝对路径、emoji、控制字符、全角空格、机构/讲师/品牌名、真题原文。
 
 ## 变更流程
 改标题 → 重写记录 → 重跑校验 → 重算 `sha256` → 更新 `expected.txt`。
