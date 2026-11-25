@@ -254,3 +254,78 @@ fn ctx_empty_brief_with_observations() {
     value.system.clear();
     assert!(assemble(&value, &ContextBudget::default()).is_ok());
 }
+#[test]
+fn ctx_token_bytes_constant() {
+    assert_eq!(sc_agent::context::TOKEN_BYTES, 4);
+}
+#[test]
+fn ctx_partition_as_str_unique() {
+    let values = Partition::ALL
+        .iter()
+        .map(|partition| partition.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(values.len(), 5);
+}
+#[test]
+fn ctx_partition_ratio_order() {
+    assert_eq!(
+        Partition::ALL
+            .iter()
+            .map(|partition| partition.ratio())
+            .collect::<Vec<_>>(),
+        vec![8, 8, 55, 25, 4]
+    );
+}
+#[test]
+fn ctx_view_usage_sum() {
+    let view = assemble(&input(), &ContextBudget::default()).unwrap_or_else(|_| panic!("assemble"));
+    assert_eq!(
+        view.bytes_used,
+        view.usage.iter().map(|usage| usage.used).sum::<u64>()
+    );
+}
+#[test]
+fn ctx_observation_utf8_boundary() {
+    let mut value = input();
+    value.observations[0].text = "中".repeat(60_000);
+    let budget = ContextBudget::default();
+    let plan = plan_compression(&value, &budget).unwrap_or_else(|_| panic!("plan"));
+    let view = compress(&value, &budget, &plan).unwrap_or_else(|_| panic!("compress"));
+    assert!(!view.observations[0].text.contains('\u{FFFD}'));
+}
+#[test]
+fn ctx_plan_retrieval_only() {
+    let mut value = input();
+    value.retrieval[0].text = "r".repeat(100_000);
+    let plan =
+        plan_compression(&value, &ContextBudget::default()).unwrap_or_else(|_| panic!("plan"));
+    assert_eq!(plan.records.len(), 1);
+    assert_eq!(plan.records[0].partition, Partition::Retrieval);
+}
+#[test]
+fn ctx_compress_noop_records_empty() {
+    let budget = ContextBudget::default();
+    let value = input();
+    let plan = plan_compression(&value, &budget).unwrap_or_else(|_| panic!("plan"));
+    let view = compress(&value, &budget, &plan).unwrap_or_else(|_| panic!("compress"));
+    assert!(view.records.is_empty());
+    assert!(!view.truncated);
+}
+#[test]
+fn ctx_partition_compress_order() {
+    assert_eq!(
+        Partition::COMPRESS_ORDER,
+        [
+            Partition::ToolObservation,
+            Partition::Retrieval,
+            Partition::TaskBrief
+        ]
+    );
+}
+#[test]
+fn ctx_error_details_none() {
+    let error =
+        sc_agent::context::ContextError::new(sc_agent::context::CTX_MISSING_INPUT, Some("input"));
+    assert_eq!(error.field.as_deref(), Some("input"));
+    assert!(error.detail.is_none());
+}
