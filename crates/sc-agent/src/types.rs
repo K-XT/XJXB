@@ -125,7 +125,9 @@ pub trait BudgetPort { fn precheck(&mut self) -> bool; }
 #[rustfmt::skip]
 pub trait ClockPort { fn expired(&self) -> bool; }
 #[rustfmt::skip]
-pub struct PortSet<'a> { pub gateway: &'a mut dyn GatewayPort, pub tools: &'a mut dyn ToolPort, pub budget: &'a mut dyn BudgetPort, pub clock: &'a dyn ClockPort }
+pub trait CancelSignal { fn is_cancelled(&self) -> bool; }
+#[rustfmt::skip]
+pub struct PortSet<'a> { pub gateway: &'a mut dyn GatewayPort, pub tools: &'a mut dyn ToolPort, pub budget: &'a mut dyn BudgetPort, pub clock: &'a dyn ClockPort, pub cancel: &'a dyn CancelSignal }
 #[rustfmt::skip]
 pub struct Agent { pub config: RuntimeConfig, pub state: AgentState }
 impl Agent {

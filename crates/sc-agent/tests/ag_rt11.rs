@@ -1,10 +1,17 @@
 use sc_agent::{
-    Agent, AgentError, AgentOutcome, AgentState, ArgValue, Args, BudgetPort, ClockPort,
-    GatewayPort, GatewayReply, Observation, ObservationStatus, PortSet, RunInput, RuntimeConfig,
-    ToolCall, ToolMeta, ToolPort,
+    Agent, AgentError, AgentOutcome, AgentState, ArgValue, Args, BudgetPort, CancelSignal,
+    ClockPort, GatewayPort, GatewayReply, Observation, ObservationStatus, PortSet, RunInput,
+    RuntimeConfig, ToolCall, ToolMeta, ToolPort,
 };
 
 const NAMES: [&str; 7] = ["parse", "extract", "index", "match", "tree", "kp", "attach"];
+struct NoCancel;
+impl CancelSignal for NoCancel {
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+}
+
 struct Gateway {
     step: usize,
 }
@@ -64,6 +71,7 @@ impl ToolPort for Tools {
             },
         ]
     }
+
     fn call(&mut self, _call: &ToolCall) -> Observation {
         Observation {
             status: ObservationStatus::Ok,
@@ -98,6 +106,7 @@ fn ag_rt11_twelve_steps_seven_tools() {
         tools: &mut tools,
         budget: &mut budget,
         clock: &clock,
+        cancel: &NoCancel,
     };
     let trace = match agent.run(
         &RunInput {

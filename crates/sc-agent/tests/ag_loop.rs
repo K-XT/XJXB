@@ -1,9 +1,16 @@
 use sc_agent::{
-    Agent, AgentError, AgentOutcome, AgentState, ArgValue, Args, BudgetPort, ClockPort,
-    GatewayPort, GatewayReply, Observation, ObservationStatus, PortSet, RunInput, RuntimeConfig,
-    ToolCall, ToolMeta, ToolPort, UserDecision,
+    Agent, AgentError, AgentOutcome, AgentState, ArgValue, Args, BudgetPort, CancelSignal,
+    ClockPort, GatewayPort, GatewayReply, Observation, ObservationStatus, PortSet, RunInput,
+    RuntimeConfig, ToolCall, ToolMeta, ToolPort, UserDecision,
 };
 use std::collections::VecDeque;
+
+struct NoCancel;
+impl CancelSignal for NoCancel {
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+}
 
 struct Gateway(VecDeque<GatewayReply>);
 impl GatewayPort for Gateway {
@@ -32,6 +39,7 @@ impl ToolPort for Tools {
             },
         ]
     }
+
     fn call(&mut self, _: &ToolCall) -> Observation {
         Observation {
             status: if self.fail {
@@ -74,6 +82,7 @@ fn run(config: RuntimeConfig, gateway: &mut Gateway, tools: &mut Tools) -> Agent
         tools,
         budget: &mut budget,
         clock: &clock,
+        cancel: &NoCancel,
     };
     agent.run(
         &RunInput {
@@ -211,6 +220,7 @@ fn ag_loop_resume_reject() {
         tools: &mut tools,
         budget: &mut budget,
         clock: &clock,
+        cancel: &NoCancel,
     };
     let trace = match agent.run(
         &RunInput {
@@ -240,6 +250,7 @@ fn ag_loop_resume_invalid() {
         tools: &mut tools,
         budget: &mut budget,
         clock: &clock,
+        cancel: &NoCancel,
     };
     let trace = match agent.run(
         &RunInput {
