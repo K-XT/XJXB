@@ -162,7 +162,7 @@ pub fn assemble(input: &ContextInput, budget: &ContextBudget) -> ContextOutcome<
 #[rustfmt::skip]
 pub fn plan_compression(input: &ContextInput, budget: &ContextBudget) -> ContextOutcome<CompressionPlan> {
     budget.validate()?;
-    assemble(input, budget)?;
+    if input.system.trim().is_empty() && input.brief.trim().is_empty() && input.observations.is_empty() && input.retrieval.is_empty() { return Err(ContextError::new(CTX_EMPTY_TRACE, None)); }
     let mut records = Vec::new();
     for partition in Partition::COMPRESS_ORDER {
         let used = match partition { Partition::ToolObservation => observations_bytes(&input.observations), Partition::Retrieval => retrieval_bytes(&input.retrieval), _ => bytes(&input.brief) };
