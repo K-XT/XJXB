@@ -11,15 +11,8 @@ use sc_parser::api_image::{
 };
 use sc_tools::ToolOutcome;
 
-pub fn fixtures_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-        .join("fixtures")
-}
-pub fn read_fixture(relative: &str) -> Vec<u8> {
-    std::fs::read(fixtures_root().join(relative)).unwrap_or_default()
-}
+#[rustfmt::skip] pub fn fixtures_root() -> PathBuf { PathBuf::from(env!("CARGO_MANIFEST_DIR")) .join("..") .join("..") .join("fixtures") }
+#[rustfmt::skip] pub fn read_fixture(relative: &str) -> Vec<u8> { std::fs::read(fixtures_root().join(relative)).unwrap_or_default() }
 pub const PNG_1X1: &[u8] = &[
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
     0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
@@ -29,20 +22,7 @@ pub const PNG_1X1: &[u8] = &[
 ];
 pub const BMP_MAGIC: &[u8] = b"BM\x00\x00\x00\x00\x00\x00\x00\x00";
 pub const WEBP_MAGIC: &[u8] = b"RIFF\x00\x00\x00\x00WEBP";
-pub fn html_8mib() -> Vec<u8> {
-    const SIZE: usize = 8 * 1024 * 1024;
-    let footer = b"</body></html>";
-    let mut bytes = Vec::with_capacity(SIZE);
-    bytes.extend_from_slice(b"<html><head><title>T</title></head><body>");
-    while bytes.len() + footer.len() + 8 <= SIZE {
-        bytes.extend_from_slice(b"<p>x</p>");
-    }
-    while bytes.len() + footer.len() < SIZE {
-        bytes.push(b' ');
-    }
-    bytes.extend_from_slice(footer);
-    bytes
-}
+#[rustfmt::skip] pub fn html_8mib() -> Vec<u8> { const SIZE: usize = 8 * 1024 * 1024; let footer = b"</body></html>"; let mut bytes = Vec::with_capacity(SIZE); bytes.extend_from_slice(b"<html><head><title>T</title></head><body>"); while bytes.len() + footer.len() + 8 <= SIZE { bytes.extend_from_slice(b"<p>x</p>"); } while bytes.len() + footer.len() < SIZE { bytes.push(b' '); } bytes.extend_from_slice(footer); bytes }
 enum Mode {
     Ok,
     Err,
@@ -90,6 +70,4 @@ impl VisionPort for MockVisionPort {
         }
     }
 }
-pub fn debug_digest(outcome: &ToolOutcome) -> String {
-    format!("{outcome:?}")
-}
+#[rustfmt::skip] pub fn debug_digest(outcome: &ToolOutcome) -> String { format!("{outcome:?}") }
