@@ -49,7 +49,7 @@ impl Agent {
             let reply = match ports.gateway.round(&goal, trace.plan.as_ref(), last.as_ref()) { Ok(value) => value, Err(error) => { trace.state = AgentState::Failed; trace.termination = Some(TerminationReason::Failed); return AgentOutcome::Err(error); } };
             match reply {
                 GatewayReply::Finish => { trace.state = AgentState::Done; trace.termination = Some(TerminationReason::GoalReached); return AgentOutcome::Ok(trace); }
-                GatewayReply::Plan(draft) => match validate_plan(&plan_id, &goal, draft, self.config.max_steps) { Ok(plan) => { trace.plan = Some(plan); trace.state = AgentState::Executing; }, Err(error) => { trace.state = AgentState::Failed; trace.termination = Some(TerminationReason::Failed); return AgentOutcome::Err(error); } },
+                GatewayReply::Plan(draft) => match validate_plan(&plan_id, &goal, draft, self.config.max_steps) { Ok(plan) => { if let Some(last) = trace.reflections.last_mut() && last.exit == ReflectExit::Executing { last.exit = ReflectExit::Planning; } trace.plan = Some(plan); trace.state = AgentState::Executing; }, Err(error) => { trace.state = AgentState::Failed; trace.termination = Some(TerminationReason::Failed); return AgentOutcome::Err(error); } },
                 GatewayReply::Call(call, _) => {
                     if !ports.tools.catalog().iter().any(|meta| meta.name == call.name.as_str()) { return fail(&mut trace, AGENT_TOOL_UNREGISTERED, Some("tool"), TerminationReason::ToolUnregistered); }
                     let key = executed_key(&call);

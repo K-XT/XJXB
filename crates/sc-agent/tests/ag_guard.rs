@@ -548,6 +548,23 @@ fn ag_guard_determinism_100() {
         .collect::<Vec<_>>();
     assert!(digests.iter().all(|digest| *digest == digests[0]));
 }
+#[rustfmt::skip]
+#[test]
+fn ag_guard_reflect_replan_exit() {
+    let config = RuntimeConfig { reflect_every: 1, ..RuntimeConfig::default() };
+    let draft = sc_agent::PlanDraft { steps: vec![sc_agent::PlanStepDraft { intent: "replan".to_owned(), target_tool: None, args: Args::default() }] };
+    let mut gw = Gateway(VecDeque::from(vec![GatewayReply::Call(call("echo"), false), GatewayReply::Plan(draft), GatewayReply::Finish]));
+    let mut tools = Tools(1); let mut budget = Budget(true); let clock = Clock(false);
+    match run(config, &mut gw, &mut tools, &mut budget, &clock, &NoCancel) {
+        AgentOutcome::Ok(trace) => {
+            assert_eq!(trace.reflections.len(), 1);
+            assert_eq!(trace.reflections[0].exit, sc_agent::ReflectExit::Planning);
+            assert!(trace.plan.is_some());
+            assert_eq!(trace.state, AgentState::Done);
+        }
+        AgentOutcome::Err(error) => panic!("{}", error.code),
+    }
+}
 fn outcome_trace(outcome: &AgentOutcome) -> Option<&sc_agent::AgentTrace> {
     match outcome {
         AgentOutcome::Ok(trace) => Some(trace),
