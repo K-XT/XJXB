@@ -45,7 +45,13 @@ impl Agent {
                     trace.bytes_used = trace.bytes_used.saturating_add(observation.text_chars as u32);
                     trace.steps.push(AgentStep { seq: trace.steps.len() as u8 + 1, round, call, observation: observation.clone() });
                     last = Some(observation);
-                    if trace.steps.len() >= usize::from(self.config.max_steps) { return fail(&mut trace, AGENT_STEP_BUDGET_EXHAUSTED, Some("steps"), TerminationReason::StepBudget); }
+                    if trace.steps.len() >= usize::from(self.config.max_steps) {
+                        if trace.steps.len() % usize::from(self.config.reflect_every) == 0 { trace.reflections.push(ReflectRecord { after_step: trace.steps.len() as u8, reason: ReflectReason::Cadence, exit: ReflectExit::Executing }); }
+                        match ports.gateway.round(input.goal, trace.plan.as_ref(), last.as_ref()) {
+                            Ok(GatewayReply::Finish) => { trace.state = AgentState::Done; trace.termination = Some(TerminationReason::GoalReached); return AgentOutcome::Ok(trace); }
+                            _ => { return fail(&mut trace, AGENT_STEP_BUDGET_EXHAUSTED, Some("steps"), TerminationReason::StepBudget); }
+                        }
+                    }
                     if trace.bytes_used > self.config.max_trace_bytes { return fail(&mut trace, AGENT_TRACE_LIMIT, Some("trace"), TerminationReason::TraceLimit); }
                     if failures >= self.config.max_consecutive_failures || trace.steps.len() % usize::from(self.config.reflect_every) == 0 { trace.reflections.push(ReflectRecord { after_step: trace.steps.len() as u8, reason: if failures >= self.config.max_consecutive_failures { ReflectReason::ConsecutiveFailures } else { ReflectReason::Cadence }, exit: ReflectExit::Executing }); }
                 }

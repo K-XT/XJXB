@@ -1,0 +1,5 @@
+steps=12
+tools=7
+termination=goal_reached
+rounds=7
+reflections=4
