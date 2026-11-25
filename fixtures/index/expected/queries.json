@@ -1,0 +1,25 @@
+{"query":"解析器拆成小模块","expected_doc":"tech_blog"}
+{"query":"依赖注入 泛型","expected_doc":"tech_blog"}
+{"query":"错误处理 枚举","expected_doc":"tech_blog"}
+{"query":"基准测试","expected_doc":"tech_blog"}
+{"query":"窄接口 独立测试","expected_doc":"tech_blog"}
+{"query":"旧笔记本 重装","expected_doc":"indie_blog"}
+{"query":"轻量系统 内存占用","expected_doc":"indie_blog"}
+{"query":"快捷键 配置文件","expected_doc":"indie_blog"}
+{"query":"窗口管理器 状态栏","expected_doc":"indie_blog"}
+{"query":"肌肉记忆 操作习惯","expected_doc":"indie_blog"}
+{"query":"算法推荐 新闻分发","expected_doc":"media_column"}
+{"query":"编辑部 把关人","expected_doc":"media_column"}
+{"query":"可视化 时间线","expected_doc":"media_column"}
+{"query":"数据新闻 统计","expected_doc":"media_column"}
+{"query":"来源透明度","expected_doc":"media_column"}
+{"query":"缓存穿透 缓存击穿","expected_doc":"forum_qna"}
+{"query":"查询不存在的数据","expected_doc":"forum_qna"}
+{"query":"热点键 过期","expected_doc":"forum_qna"}
+{"query":"空值占位","expected_doc":"forum_qna"}
+{"query":"互斥锁 并发压力","expected_doc":"forum_qna"}
+{"query":"配置加载 优先级","expected_doc":"wiki_entry"}
+{"query":"环境变量 大写字母","expected_doc":"wiki_entry"}
+{"query":"命令行参数 短选项","expected_doc":"wiki_entry"}
+{"query":"覆盖规则","expected_doc":"wiki_entry"}
+{"query":"字段路径 错误信息","expected_doc":"wiki_entry"}

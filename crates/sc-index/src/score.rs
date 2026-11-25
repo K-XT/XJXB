@@ -17,6 +17,6 @@ pub fn bm25_milli(tf: u32, len: u32, avg_len: u32, idf: u32) -> u32 {
     let numerator = f64::from(tf) * (k1 + 1.0);
     let denominator = f64::from(tf) + k1 * norm;
     let value = f64::from(idf) * numerator / denominator;
-    let scaled = (value / 1000.0).round() as u32;
-    scaled.min(SCORE_CEIL)
+    let scaled = value.round() as u64;
+    scaled.min(u64::from(SCORE_CEIL)) as u32
 }

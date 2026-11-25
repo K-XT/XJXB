@@ -12,7 +12,7 @@ use crate::rules::{
     WEIGHT_CANONICAL, WEIGHT_TEXT,
 };
 use crate::score::{bm25_milli, idf_milli};
-use crate::tokenize::{JiebaTokenizer, Tokenizer};
+use crate::tokenize::Tokenizer;
 
 pub(crate) struct DocMeta {
     pub(crate) doc_id: String,
@@ -68,6 +68,7 @@ fn push(map: &mut BTreeMap<String, (u32, u8)>, raw: &str, flag: u8, options: &Bu
 pub(crate) fn build(
     docs: &[IndexDoc<'_>],
     options: &BuildOptions<'_>,
+    tokenizer: Arc<dyn Tokenizer>,
 ) -> Result<IndexData, IndexError> {
     if docs.len() > MAX_DOCS {
         return Err(err(IndexErrorCode::LimitExceeded, crate::api::Field::Docs));
@@ -84,15 +85,24 @@ pub(crate) fn build(
             crate::api::Field::Synonyms,
         ));
     }
-    let tokenizer: Arc<dyn Tokenizer> = Arc::new(JiebaTokenizer::new());
+
     let mut seen = BTreeSet::new();
     let mut meta = Vec::with_capacity(docs.len());
     let mut global: PostingMap = BTreeMap::new();
     let mut total_tokens = 0u64;
     let mut truncated = false;
     for (index, doc) in docs.iter().enumerate() {
-        if doc.doc_id.is_empty() || doc.doc_id.len() > 256 {
+        if doc.doc_id.trim().is_empty()
+            || doc.doc_id.chars().count() > crate::rules::MAX_DOC_ID_CHARS
+            || doc
+                .doc_id
+                .chars()
+                .any(|character| character == '\u{0}' || character == '\u{7f}')
+        {
             return Err(err(IndexErrorCode::InvalidDoc, crate::api::Field::DocId));
+        }
+        if doc.text.chars().count() > crate::rules::MAX_TEXT_CHARS {
+            return Err(err(IndexErrorCode::InvalidDoc, crate::api::Field::Text));
         }
         if !seen.insert(doc.doc_id.to_owned()) {
             return Err(err(IndexErrorCode::DuplicateDoc, crate::api::Field::DocId));

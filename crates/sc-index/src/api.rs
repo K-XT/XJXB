@@ -151,9 +151,20 @@ impl Index {
         docs: &[IndexDoc<'_>],
         options: &BuildOptions<'_>,
     ) -> Result<Index, IndexError> {
+        Self::build_with_tokenizer(
+            docs,
+            options,
+            std::sync::Arc::new(crate::tokenize::JiebaTokenizer::new()),
+        )
+    }
+    pub fn build_with_tokenizer(
+        docs: &[IndexDoc<'_>],
+        options: &BuildOptions<'_>,
+        tokenizer: std::sync::Arc<dyn crate::tokenize::Tokenizer>,
+    ) -> Result<Index, IndexError> {
         let _ = (MAX_TERMS_PER_DOC, MAX_TERM_CHARS);
         Ok(Self {
-            data: inverted::build(docs, options)?,
+            data: inverted::build(docs, options, tokenizer)?,
         })
     }
     pub fn query(&self, query: &Query<'_>) -> IndexOutcome {

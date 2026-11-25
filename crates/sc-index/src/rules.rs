@@ -1,5 +1,7 @@
 //! 规则表：上限、字段权重、BM25 参数、停用词/同义词、警告与错误码。
 pub const MAX_DOCS: usize = 100_000;
+pub const MAX_DOC_ID_CHARS: usize = 128;
+pub const MAX_TEXT_CHARS: usize = 1_048_576;
 pub const MAX_TOKENS_PER_DOC: usize = 20_000;
 pub const MAX_TOKEN_CHARS: usize = 64;
 pub const MAX_QUERY_TOKENS: usize = 64;
