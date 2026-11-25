@@ -1,3 +1,6 @@
 version=1
-item=kp1 parent=root new=leaf1 title=Leaf1 order=2
-item=kp2 parent=leaf1 new=leaf2 title=Leaf2 order=3
+item=kp1 parent=root new=k01 title=K-k01 order=10 depth=1
+item=kp2 parent=n01 new=k02 title=K-k02 order=10 depth=2
+item=kp3 parent=n01_01 new=k03 title=K-k03 order=10 depth=3
+item=kp4 parent=n01_01_01 new=k04 title=K-k04 order=10 depth=4
+item=kp5 parent=n02 new=k05 title=K-k05 order=10 depth=2

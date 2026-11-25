@@ -1,3 +1,5 @@
-ids_intersection=2
-new_nodes=2
-depth_max=2
+nodes_existing=50
+ids_intersection=50
+new_nodes=5
+depth_max=4
+nodes_total=55

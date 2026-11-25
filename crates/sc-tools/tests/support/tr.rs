@@ -42,3 +42,60 @@ pub fn code<T>(outcome: &sc_tools::tree::Outcome<T>) -> Option<&'static str> {
         sc_tools::tree::Outcome::Ok(_) => None,
     }
 }
+
+fn fixture(name: &str) -> String {
+    let root =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/tree/rt07");
+    std::fs::read_to_string(root.join(name)).unwrap_or_else(|_| panic!("fixture {name}"))
+}
+fn fields(line: &str) -> std::collections::BTreeMap<&str, &str> {
+    let mut values = std::collections::BTreeMap::new();
+    for part in line.split(' ') {
+        if let Some((key, value)) = part.split_once('=') {
+            values.insert(key, value);
+        }
+    }
+    values
+}
+pub fn rt07_view() -> View {
+    let mut nodes = Vec::new();
+    for line in fixture("tree.txt")
+        .lines()
+        .filter(|line| line.starts_with("node="))
+    {
+        let f = fields(line);
+        nodes.push(Node {
+            node_id: f["node"].to_owned(),
+            parent_id: f
+                .get("parent")
+                .filter(|value| **value != "none")
+                .map(|value| (*value).to_owned()),
+            title: f["title"].to_owned(),
+            path: f["path"].split('>').map(str::to_owned).collect(),
+            depth: f["depth"].parse().unwrap_or_else(|_| panic!("depth")),
+            order_key: f["order"].parse().unwrap_or_else(|_| panic!("order")),
+        });
+    }
+    View {
+        tree_version: 1,
+        nodes,
+        links: Vec::new(),
+        edges: Vec::new(),
+    }
+}
+pub fn rt07_items() -> Vec<sc_tools::tree::AttachItem> {
+    fixture("attach.txt")
+        .lines()
+        .filter(|line| line.starts_with("item="))
+        .map(|line| {
+            let f = fields(line);
+            sc_tools::tree::AttachItem {
+                kp_id: f["item"].to_owned(),
+                parent_node_id: Some(f["parent"].to_owned()),
+                new_node_id: f["new"].to_owned(),
+                title: f["title"].to_owned(),
+                order_key: f["order"].parse().unwrap_or_else(|_| panic!("order")),
+            }
+        })
+        .collect()
+}

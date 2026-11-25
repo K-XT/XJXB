@@ -56,7 +56,9 @@ pub fn tree_reorg(view: &View, args: &ReorgArgs) -> Outcome<ReorgResult> {
     recompute(&mut nodes);
     if nodes.iter().any(|node| node.depth > rules::MAX_DEPTH) { return Outcome::Err(err(TreeErrorCode::DEPTH_EXCEEDED, Some("depth"))); }
     moved.sort(); merged.sort();
-    let stats = ReorgStats { ops_in: args.ops.len(), nodes_delta: 0, links_delta: links.len() as isize - view.links.len() as isize, path_changed: if changed { nodes.len() } else { 0 } };
+    let original = view.nodes.iter().map(|node| (node.node_id.clone(), (node.path.clone(), node.depth))).collect::<BTreeMap<_, _>>();
+    let path_changed = nodes.iter().filter(|node| original.get(&node.node_id).is_none_or(|(path, depth)| *depth != node.depth || *path != node.path)).count();
+    let stats = ReorgStats { ops_in: args.ops.len(), nodes_delta: 0, links_delta: links.len() as isize - view.links.len() as isize, path_changed };
     if !changed { return Outcome::Ok(ReorgResult { nodes, links, edges: view.edges.clone(), moved_node_ids: moved, merged_node_ids: merged, same_state: true, snapshot: None, undo: None, stats }); }
     let snapshot = Arc::new(TreeSnapshot { nodes: view.nodes.clone(), links: view.links.clone(), edges: view.edges.clone(), tree_version: view.tree_version, contract_version: super::TREE_CONTRACT_VERSION, snapshot_id: args.snapshot_id });
     let undo = UndoHandle { snapshot: Arc::clone(&snapshot), consumed: AtomicBool::new(false) };
