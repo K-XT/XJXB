@@ -6,6 +6,7 @@ mod contract;
 mod delegate;
 mod ingest_reg;
 pub mod kp;
+pub mod kpm;
 mod map;
 mod rules;
 mod validate;
@@ -20,5 +21,9 @@ pub use kp::{
     KP_EXTRACT_CONTRACT_VERSION, KpCandidate, KpExtractOptions, KpExtractOutcome, KpExtractResult,
     kp_clamp_difficulty, kp_extract, kp_extract_validate_index, kp_extract_validate_outputs,
     kp_normalize,
+};
+pub use kpm::{
+    CandidateInput, ExistingKp, KP_MATCH_CONTRACT_VERSION, KpMatchOutcome, MatchClass,
+    MatchOptions, ResolveOutcome, UndoOutcome,
 };
 pub use rules::{DEFAULT_MAX_OBSERVATION_BLOCKS, DEFAULT_MAX_OBSERVATION_CHARS, tool_names};
