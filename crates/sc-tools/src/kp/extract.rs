@@ -14,57 +14,19 @@ use super::{
 };
 use crate::{ToolError, ToolErrorSource};
 
-struct Draft {
-    canonical: String,
-    aliases: Vec<String>,
-    raw_type: &'static str,
-    defaulted: bool,
-    signals: Vec<KpSignal>,
-    difficulty: u8,
-    definition: Option<String>,
-    quote: String,
-    block_index: usize,
-}
+#[rustfmt::skip]
+struct Draft { canonical: String, aliases: Vec<String>, raw_type: &'static str, defaulted: bool, signals: Vec<KpSignal>, difficulty: u8, definition: Option<String>, quote: String, block_index: usize, }
 
-pub fn kp_extract(document: &ParseDocument, options: &KpExtractOptions) -> KpExtractOutcome {
-    if let Err(error) = validate_options(options) {
-        return KpExtractOutcome::Err(error);
-    }
-    if document.blocks.is_empty() && document.text.trim().is_empty() {
-        return KpExtractOutcome::Err(param_error("parse.empty_input", "document"));
-    }
-    let mut drafts = Vec::new();
-    let mut heading_level = None;
-    for (index, block) in document.blocks.iter().enumerate() {
-        if let Block::Heading { level, .. } = block {
-            heading_level = Some(*level);
-        }
-        if let Some(draft) = draft_of(block, index, heading_level, options) {
-            drafts.push(draft);
-        }
-    }
-    KpExtractOutcome::Ok(assemble(drafts, document.blocks.len(), options))
-}
+#[allow(clippy::suspicious_else_formatting)]
+#[rustfmt::skip]
+pub fn kp_extract(document: &ParseDocument, options: &KpExtractOptions) -> KpExtractOutcome { if let Err(error) = validate_options(options) { return KpExtractOutcome::Err(error); } if document.blocks.is_empty() && document.text.trim().is_empty() { return KpExtractOutcome::Err(param_error("parse.empty_input", "document")); } let mut drafts = Vec::new(); let mut heading_level = None; for (index, block) in document.blocks.iter().enumerate() { if let Block::Heading { level, .. } = block { heading_level = Some(*level); } if let Some(draft) = draft_of(block, index, heading_level, options) { drafts.push(draft); } } KpExtractOutcome::Ok(assemble(drafts, document.blocks.len(), options)) }
 
-fn validate_options(options: &KpExtractOptions) -> Result<(), ToolError> {
-    if !(1..=MAX_CANDIDATES_LIMIT).contains(&options.max_candidates) {
-        return Err(param_error("parse.invalid_option", "max_candidates"));
-    }
-    if !(1..=MAX_QUOTE_LIMIT).contains(&options.max_quote_chars) {
-        return Err(param_error("parse.invalid_option", "max_quote_chars"));
-    }
-    Ok(())
-}
+#[allow(clippy::suspicious_else_formatting)]
+#[rustfmt::skip]
+fn validate_options(options: &KpExtractOptions) -> Result<(), ToolError> { if !(1..=MAX_CANDIDATES_LIMIT).contains(&options.max_candidates) { return Err(param_error("parse.invalid_option", "max_candidates")); } if !(1..=MAX_QUOTE_LIMIT).contains(&options.max_quote_chars) { return Err(param_error("parse.invalid_option", "max_quote_chars")); } Ok(()) }
 
-fn param_error(code: &'static str, field: &str) -> ToolError {
-    ToolError {
-        code,
-        source: ToolErrorSource::Tool,
-        detail: None,
-        field: Some(field.to_owned()),
-        limit: None,
-    }
-}
+#[rustfmt::skip]
+fn param_error(code: &'static str, field: &str) -> ToolError { ToolError { code, source: ToolErrorSource::Tool, detail: None, field: Some(field.to_owned()), limit: None, } }
 
 fn draft_of(
     block: &Block,
@@ -249,18 +211,8 @@ fn assemble(
     }
 }
 
-fn push_warning(warnings: &mut KpExtractWarnings, code: KpWarningCode) {
-    if !warnings
-        .warnings
-        .iter()
-        .any(|warning| warning.code == code.as_str())
-    {
-        warnings.warnings.push(KpExtractWarning {
-            code: code.as_str(),
-            detail: None,
-        });
-    }
-}
+#[rustfmt::skip]
+fn push_warning(warnings: &mut KpExtractWarnings, code: KpWarningCode) { if !warnings .warnings .iter() .any(|warning| warning.code == code.as_str()) { warnings.warnings.push(KpExtractWarning { code: code.as_str(), detail: None, }); } }
 
 #[doc(hidden)]
 pub fn kp_extract_validate_outputs(
@@ -286,11 +238,9 @@ pub fn kp_extract_validate_index(
 }
 
 #[doc(hidden)]
-pub fn kp_normalize(raw: &str) -> String {
-    normalize(raw)
-}
+#[rustfmt::skip]
+pub fn kp_normalize(raw: &str) -> String { normalize(raw) }
 
 #[doc(hidden)]
-pub fn kp_clamp_difficulty(value: i16) -> u8 {
-    super::difficulty::clamp_difficulty(value)
-}
+#[rustfmt::skip]
+pub fn kp_clamp_difficulty(value: i16) -> u8 { super::difficulty::clamp_difficulty(value) }
