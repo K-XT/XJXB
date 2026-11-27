@@ -107,15 +107,8 @@ pub fn bootstrap(config: IngestConfig) -> Result<Bootstrap, BootstrapError> {
     config
         .validate()
         .map_err(|error| BootstrapError::ConfigInvalid { field: error.field })?;
-    let token = SecretToken::generate().map_err(|_| BootstrapError::TokenGenFailed)?;
-    let credential = Credential {
-        token: token.clone(),
-    };
-    let state = Arc::new(ServiceState::new(
-        config.max_concurrency,
-        TokenSlot::new(token),
-    ));
-
+    // 端口占用/非法端口的失败必须先于熵源失败暴露（CT-02@1）：先 bind 并校验端口，
+    // 再生成 token，避免熵源故障掩盖 `BindFailed { stage: "bind" }`。
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, config.port));
     let listener = std::net::TcpListener::bind(address)
         .map_err(|_| BootstrapError::BindFailed { stage: "bind" })?;
@@ -129,8 +122,18 @@ pub fn bootstrap(config: IngestConfig) -> Result<Bootstrap, BootstrapError> {
         .map_err(|_| BootstrapError::BindFailed { stage: "bind" })?
         .port();
     if !(1024..=65535).contains(&port) {
+        // 失败路径随作用域 drop 释放监听端口，不得 mem::forget。
         return Err(BootstrapError::BindFailed { stage: "bind" });
     }
+
+    let token = SecretToken::generate().map_err(|_| BootstrapError::TokenGenFailed)?;
+    let credential = Credential {
+        token: token.clone(),
+    };
+    let state = Arc::new(ServiceState::new(
+        config.max_concurrency,
+        TokenSlot::new(token),
+    ));
 
     let context = Arc::new(Context {
         state: Arc::clone(&state),

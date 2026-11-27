@@ -95,9 +95,17 @@ pub fn parse_observed(request: &ParseRequest<'_>, observer: &dyn ParseObserver) 
         meta_lang: tree.meta.meta_lang.clone(),
         reference_year: request.options.reference_year,
     };
-    let meta_result = metadata::extract(&meta_input);
+    let mut meta_result = metadata::extract(&meta_input);
     if meta_result.metadata.title.trim().is_empty() {
-        return fail(FailureCode::TitleMissing, None);
+        let (title, source) = crate::internal::documents::metadata::fallback_title(
+            None,
+            request.options.format_hint.as_deref(),
+        );
+        if title.is_empty() {
+            return fail(FailureCode::TitleMissing, None);
+        }
+        meta_result.metadata.title = title;
+        meta_result.sources.title = source.to_owned();
     }
 
     let root = match choose_root(&tree, &request.options) {

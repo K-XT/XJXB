@@ -88,6 +88,9 @@ def collect_exit_codes(root):
             cwd=str(root),
             capture_output=True,
             text=True,
+            # 与 scverify/cargo.py 一致：显式 UTF-8，避免 Windows GBK locale 解码失败。
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         codes[task] = completed.returncode

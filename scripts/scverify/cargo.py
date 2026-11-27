@@ -19,6 +19,10 @@ def run_cargo(args, root: Path) -> str:
             cwd=str(root),
             capture_output=True,
             text=True,
+            # cargo 输出固定为 UTF-8；Windows 默认按 locale(GBK) 解码会让含中文
+            # 路径（如 F:\星际学伴\XJXB）的字节触发 UnicodeDecodeError。
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
     except FileNotFoundError as exc:

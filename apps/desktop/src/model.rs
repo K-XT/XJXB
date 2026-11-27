@@ -1,0 +1,751 @@
+use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use sc_parser::api::{Block, ParseOptions, ParseOutcome, ParseRequest};
+use sc_tools::{KpExtractOptions, KpExtractOutcome, kp_extract};
+use serde::{Deserialize, Serialize};
+
+const FRAMEWORK: &str = include_str!("../../../fixtures/framework/framework.txt");
+const TECH_BLOG: &[u8] = include_bytes!("../../../fixtures/web/tech_blog.html");
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TreeNodeRecord {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub title: String,
+    pub depth: u32,
+    pub order_key: i64,
+    pub mastery: u8,
+    pub gap: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct KnowledgePointRecord {
+    pub id: String,
+    pub node_id: String,
+    pub source_id: String,
+    pub canonical_name: String,
+    pub definition: String,
+    pub kp_type: String,
+    pub difficulty: u8,
+    pub quote: String,
+    pub tags: Vec<String>,
+    pub aliases: Vec<String>,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceRecord {
+    pub id: String,
+    pub title: String,
+    pub platform: String,
+    pub format: String,
+    pub author: String,
+    pub added_at: String,
+    pub confidence: u8,
+    pub char_count: usize,
+    pub excerpt: String,
+    pub location: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CandidateRecord {
+    pub id: String,
+    pub canonical_name: String,
+    pub definition: String,
+    pub kp_type: String,
+    pub difficulty: u8,
+    pub quote: String,
+    pub aliases: Vec<String>,
+    pub signals: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewRecord {
+    pub id: String,
+    pub file_name: String,
+    pub format: String,
+    pub title: String,
+    pub author: String,
+    pub language: String,
+    pub confidence: u8,
+    pub block_count: usize,
+    pub char_count: usize,
+    pub input_bytes: usize,
+    pub blocks: Vec<String>,
+    pub excerpt: String,
+    pub warnings: Vec<String>,
+    pub candidates: Vec<CandidateRecord>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewRecord {
+    pub kp_id: String,
+    pub interval_days: u32,
+    pub reviews: u32,
+    pub due: bool,
+    pub last_rating: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoreData {
+    pub version: u32,
+    pub nodes: Vec<TreeNodeRecord>,
+    pub knowledge_points: Vec<KnowledgePointRecord>,
+    pub sources: Vec<SourceRecord>,
+    pub previews: Vec<PreviewRecord>,
+    pub reviews: Vec<ReviewRecord>,
+    pub operations: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeSummary {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub title: String,
+    pub depth: u32,
+    pub order_key: i64,
+    pub mastery: u8,
+    pub gap: bool,
+    pub kp_count: usize,
+    pub child_count: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSnapshot {
+    pub nodes: Vec<NodeSummary>,
+    pub knowledge_points: Vec<KnowledgePointRecord>,
+    pub sources: Vec<SourceRecord>,
+    pub previews: Vec<PreviewRecord>,
+    pub reviews: Vec<ReviewRecord>,
+    pub selected_node_id: String,
+    pub stats: SnapshotStats,
+    pub service: ServiceStatus,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotStats {
+    pub node_count: usize,
+    pub knowledge_count: usize,
+    pub source_count: usize,
+    pub due_count: usize,
+    pub inbox_count: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceStatus {
+    pub mode: String,
+    pub model_connected: bool,
+    pub message: String,
+    pub version: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParseFileRequest {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub content_type: Option<String>,
+    pub source_kind: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentStepView {
+    pub seq: u8,
+    pub tool: String,
+    pub tool_label: String,
+    pub intent: String,
+    pub status: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentPlanView {
+    pub seq: u8,
+    pub intent: String,
+    pub tool: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRunResponse {
+    pub run_id: String,
+    pub state: String,
+    pub termination: String,
+    pub summary: String,
+    pub plan: Vec<AgentPlanView>,
+    pub steps: Vec<AgentStepView>,
+    pub can_apply: bool,
+    pub apply_label: String,
+}
+
+pub fn seed_data() -> StoreData {
+    let nodes = parse_framework();
+    let mut knowledge_points = seed_knowledge_points();
+    let mut sources = seed_sources();
+    let reviews = knowledge_points
+        .iter()
+        .take(5)
+        .enumerate()
+        .map(|(index, kp)| ReviewRecord {
+            kp_id: kp.id.clone(),
+            interval_days: index as u32 + 1,
+            reviews: index as u32,
+            due: index < 4,
+            last_rating: String::new(),
+        })
+        .collect();
+
+    if let Some((source, kp)) = parsed_fixture_sample() {
+        sources.push(source);
+        if let Some(kp) = kp {
+            knowledge_points.push(kp);
+        }
+    }
+
+    StoreData {
+        version: 1,
+        nodes,
+        knowledge_points,
+        sources,
+        previews: Vec::new(),
+        reviews,
+        operations: vec!["本地演示数据已初始化".to_owned()],
+    }
+}
+
+pub fn snapshot(data: &StoreData, selected_node_id: Option<String>) -> AppSnapshot {
+    let default_node = data
+        .nodes
+        .iter()
+        .find(|node| node.id == "fw-io-01-01")
+        .or_else(|| data.nodes.first())
+        .map(|node| node.id.clone())
+        .unwrap_or_default();
+    let selected = selected_node_id
+        .filter(|id| data.nodes.iter().any(|node| node.id == *id))
+        .unwrap_or(default_node);
+    let nodes = data
+        .nodes
+        .iter()
+        .map(|node| NodeSummary {
+            id: node.id.clone(),
+            parent_id: node.parent_id.clone(),
+            title: node.title.clone(),
+            depth: node.depth,
+            order_key: node.order_key,
+            mastery: node.mastery,
+            gap: node.gap,
+            kp_count: data
+                .knowledge_points
+                .iter()
+                .filter(|kp| kp.node_id == node.id)
+                .count(),
+            child_count: data
+                .nodes
+                .iter()
+                .filter(|child| child.parent_id.as_deref() == Some(node.id.as_str()))
+                .count(),
+        })
+        .collect();
+    let due_count = data.reviews.iter().filter(|review| review.due).count();
+    AppSnapshot {
+        nodes,
+        knowledge_points: data.knowledge_points.clone(),
+        sources: data.sources.clone(),
+        previews: data.previews.clone(),
+        reviews: data.reviews.clone(),
+        selected_node_id: selected,
+        stats: SnapshotStats {
+            node_count: data.nodes.len(),
+            knowledge_count: data.knowledge_points.len(),
+            source_count: data.sources.len(),
+            due_count,
+            inbox_count: data.previews.len(),
+        },
+        service: ServiceStatus {
+            mode: "本地演示".to_owned(),
+            model_connected: false,
+            message:
+                "Rust 解析与本地工作台已接通；WorkBuddy 云桥尚未接入，Agent 使用本地演示策略。"
+                    .to_owned(),
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+        },
+    }
+}
+
+pub fn parse_import(request: &ParseFileRequest) -> Result<PreviewRecord, String> {
+    if request.bytes.is_empty() {
+        return Err("文件内容为空".to_owned());
+    }
+    if request.bytes.len() > 30 * 1024 * 1024 {
+        return Err("单个文件不能超过 30 MB".to_owned());
+    }
+    let extension = request
+        .name
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if matches!(
+        extension.as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
+    ) {
+        return Err("图片预处理能力已具备，但 OCR/多模态通道尚未接通，请先测试 HTML、Markdown、PDF 或 DOCX。"
+            .to_owned());
+    }
+
+    let options = ParseOptions {
+        format_hint: Some(request.name.clone()),
+        ..ParseOptions::default()
+    };
+    let parse_request = ParseRequest {
+        html_bytes: &request.bytes,
+        url: None,
+        content_type: request.content_type.as_deref(),
+        options,
+    };
+    let document = match sc_parser::pipeline::parse(&parse_request) {
+        ParseOutcome::Ok(document) => document,
+        ParseOutcome::Err(failure) => {
+            return Err(format!(
+                "解析失败（{}）{}",
+                failure.code.as_str(),
+                failure
+                    .detail
+                    .as_deref()
+                    .map(|detail| format!("：{detail}"))
+                    .unwrap_or_default()
+            ));
+        }
+    };
+    let candidates = match kp_extract(&document, &KpExtractOptions::default()) {
+        KpExtractOutcome::Ok(result) => result
+            .candidates
+            .into_iter()
+            .filter(|candidate| {
+                let chars = candidate.canonical_name.chars().count();
+                (2..=80).contains(&chars)
+            })
+            .take(20)
+            .map(|candidate| CandidateRecord {
+                id: new_id("candidate"),
+                canonical_name: candidate.canonical_name,
+                definition: candidate
+                    .definition
+                    .unwrap_or_else(|| candidate.quote.clone()),
+                kp_type: candidate.kp_type.as_str().to_owned(),
+                difficulty: candidate.difficulty.value(),
+                quote: candidate.quote,
+                aliases: candidate.aliases,
+                signals: candidate
+                    .signals
+                    .iter()
+                    .map(|signal| signal.as_str().to_owned())
+                    .collect(),
+            })
+            .collect(),
+        KpExtractOutcome::Err(error) => {
+            return Err(format!("知识点提取失败（{}）", error.code));
+        }
+    };
+    let format = match document.stats.format {
+        sc_parser::api_documents::OutputFormat::Html => "HTML",
+        sc_parser::api_documents::OutputFormat::Pdf => "PDF",
+        sc_parser::api_documents::OutputFormat::Docx => "DOCX",
+        sc_parser::api_documents::OutputFormat::Markdown => "Markdown",
+        sc_parser::api_documents::OutputFormat::Image => "图片",
+    };
+    let preview = PreviewRecord {
+        id: new_id("preview"),
+        file_name: request.name.clone(),
+        format: format.to_owned(),
+        title: document.metadata.title.clone(),
+        author: document
+            .metadata
+            .byline
+            .clone()
+            .unwrap_or_else(|| "未署名".to_owned()),
+        language: document.metadata.language.clone(),
+        confidence: document.confidence,
+        block_count: document.stats.block_count,
+        char_count: document.stats.char_count,
+        input_bytes: document.stats.input_bytes,
+        blocks: document.blocks.iter().take(12).map(block_brief).collect(),
+        excerpt: truncate_chars(&document.text, 420).to_owned(),
+        warnings: document
+            .warnings
+            .iter()
+            .map(|warning| format!("{:?}", warning.code))
+            .collect(),
+        candidates,
+    };
+    let _source_kind = request
+        .source_kind
+        .as_deref()
+        .unwrap_or("LocalFile")
+        .to_owned();
+    Ok(preview)
+}
+
+fn parse_framework() -> Vec<TreeNodeRecord> {
+    let mut nodes = Vec::new();
+    for (index, line) in FRAMEWORK.lines().enumerate() {
+        if !line.starts_with("node=") {
+            continue;
+        }
+        let mut fields = BTreeMap::new();
+        for part in line.split_whitespace() {
+            if let Some((key, value)) = part.split_once('=') {
+                fields.insert(key, value);
+            }
+        }
+        let Some(id) = fields.get("node") else {
+            continue;
+        };
+        let Some(title) = fields.get("title") else {
+            continue;
+        };
+        let depth = fields
+            .get("depth")
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(1);
+        let order_key = fields
+            .get("order")
+            .and_then(|value| value.parse::<i64>().ok())
+            .unwrap_or_default();
+        let parent_id = fields
+            .get("parent")
+            .filter(|value| **value != "none")
+            .map(|value| (*value).to_owned());
+        let gap = matches!(
+            *id,
+            "fw-io-03-01" | "fw-py-01-01" | "fw-py-03-02" | "fw-ee-02-03"
+        );
+        let mastery = if gap {
+            14
+        } else {
+            (42 + (index * 11 % 51)) as u8
+        };
+        nodes.push(TreeNodeRecord {
+            id: (*id).to_owned(),
+            parent_id,
+            title: (*title).to_owned(),
+            depth,
+            order_key,
+            mastery,
+            gap,
+        });
+    }
+    nodes
+}
+
+fn seed_sources() -> Vec<SourceRecord> {
+    vec![
+        SourceRecord {
+            id: "source-growth-playbook".to_owned(),
+            title: "增长黑客实战手册".to_owned(),
+            platform: "浏览器插件".to_owned(),
+            format: "HTML".to_owned(),
+            author: "林舟".to_owned(),
+            added_at: "今天 09:42".to_owned(),
+            confidence: 96,
+            char_count: 3842,
+            excerpt: "增长不是单点动作，而是围绕用户价值建立可重复的实验闭环。先找到北极星指标，再拆解获客、激活、留存、变现与推荐链路。"
+                .to_owned(),
+            location: "https://example.com/growth-playbook".to_owned(),
+        },
+        SourceRecord {
+            id: "source-retention".to_owned(),
+            title: "留存分析：从曲线到行动".to_owned(),
+            platform: "本地文件".to_owned(),
+            format: "PDF".to_owned(),
+            author: "产品数据组".to_owned(),
+            added_at: "昨天 18:20".to_owned(),
+            confidence: 91,
+            char_count: 12680,
+            excerpt: "留存曲线回答用户是否持续获得价值。平坦尾部代表稳定核心用户，持续下探则说明激活质量或产品价值存在问题。"
+                .to_owned(),
+            location: "retention-handbook.pdf".to_owned(),
+        },
+        SourceRecord {
+            id: "source-funnel".to_owned(),
+            title: "指标体系与漏斗复盘".to_owned(),
+            platform: "本地文件".to_owned(),
+            format: "Markdown".to_owned(),
+            author: "个人笔记".to_owned(),
+            added_at: "11月25日".to_owned(),
+            confidence: 88,
+            char_count: 2210,
+            excerpt: "漏斗分析必须先把业务过程拆成互斥且可观测的阶段，再比较转化率和停留时长，不能只看最终转化。"
+                .to_owned(),
+            location: "metrics-notes.md".to_owned(),
+        },
+    ]
+}
+
+fn seed_knowledge_points() -> Vec<KnowledgePointRecord> {
+    vec![
+        KnowledgePointRecord {
+            id: "kp-aarrr".to_owned(),
+            node_id: "fw-io-01-01".to_owned(),
+            source_id: "source-growth-playbook".to_owned(),
+            canonical_name: "AARRR 模型".to_owned(),
+            definition: "用获客、激活、留存、变现、推荐五个阶段描述用户生命周期，帮助团队定位增长瓶颈并选择对应指标。"
+                .to_owned(),
+            kp_type: "Concept".to_owned(),
+            difficulty: 1,
+            quote: "由获客、激活、留存、变现、推荐五阶段组成，每一阶段都应有清晰的所有者和核心指标。"
+                .to_owned(),
+            tags: vec!["增长".to_owned(), "模型".to_owned()],
+            aliases: vec!["海盗模型".to_owned()],
+            status: "stable".to_owned(),
+        },
+        KnowledgePointRecord {
+            id: "kp-north-star".to_owned(),
+            node_id: "fw-io-04-01".to_owned(),
+            source_id: "source-growth-playbook".to_owned(),
+            canonical_name: "北极星指标".to_owned(),
+            definition: "最能代表用户获得核心价值、且能牵引团队短期行动的唯一指标。它不等于收入，也不应频繁改变。"
+                .to_owned(),
+            kp_type: "Concept".to_owned(),
+            difficulty: 2,
+            quote: "北极星指标必须同时反映用户价值和业务增长，否则容易把团队带向局部优化。"
+                .to_owned(),
+            tags: vec!["指标".to_owned(), "增长".to_owned()],
+            aliases: Vec::new(),
+            status: "stable".to_owned(),
+        },
+        KnowledgePointRecord {
+            id: "kp-retention-curve".to_owned(),
+            node_id: "fw-io-01-03".to_owned(),
+            source_id: "source-retention".to_owned(),
+            canonical_name: "留存曲线".to_owned(),
+            definition: "按首次使用时间对用户分组，观察后续仍活跃的比例。平坦尾部通常优于持续下探，但需结合业务周期解释。"
+                .to_owned(),
+            kp_type: "Concept".to_owned(),
+            difficulty: 3,
+            quote: "留存曲线回答用户是否持续获得价值。平坦尾部代表稳定核心用户，持续下探说明产品价值尚未形成习惯。"
+                .to_owned(),
+            tags: vec!["留存".to_owned(), "数据分析".to_owned()],
+            aliases: Vec::new(),
+            status: "stable".to_owned(),
+        },
+        KnowledgePointRecord {
+            id: "kp-growth-experiment".to_owned(),
+            node_id: "fw-io-01-01".to_owned(),
+            source_id: "source-growth-playbook".to_owned(),
+            canonical_name: "增长实验".to_owned(),
+            definition: "围绕明确假设设计最小可行改动，用对照组和预先定义的指标验证效果，再把结论沉淀为可复用规则。"
+                .to_owned(),
+            kp_type: "Method".to_owned(),
+            difficulty: 3,
+            quote: "实验开始前先写下假设、目标指标和停止条件，避免看到结果后再解释数据。"
+                .to_owned(),
+            tags: vec!["实验".to_owned(), "方法".to_owned()],
+            aliases: vec!["增长试验".to_owned()],
+            status: "stable".to_owned(),
+        },
+        KnowledgePointRecord {
+            id: "kp-channel-health".to_owned(),
+            node_id: "fw-io-01-02".to_owned(),
+            source_id: "source-growth-playbook".to_owned(),
+            canonical_name: "渠道健康度".to_owned(),
+            definition: "同时观察获客成本、有效激活率、后续留存和回收周期，避免只用低价流量判断渠道优劣。"
+                .to_owned(),
+            kp_type: "Method".to_owned(),
+            difficulty: 3,
+            quote: "渠道的短期 ROI 可能掩盖低质量用户，健康度必须跟到留存和回收周期。"
+                .to_owned(),
+            tags: vec!["渠道".to_owned(), "指标".to_owned()],
+            aliases: Vec::new(),
+            status: "conflict".to_owned(),
+        },
+        KnowledgePointRecord {
+            id: "kp-funnel".to_owned(),
+            node_id: "fw-io-04-02".to_owned(),
+            source_id: "source-funnel".to_owned(),
+            canonical_name: "漏斗分析".to_owned(),
+            definition: "把业务过程拆成顺序阶段，比较相邻阶段转化率和流失原因，定位影响最终目标的主要瓶颈。"
+                .to_owned(),
+            kp_type: "Method".to_owned(),
+            difficulty: 2,
+            quote: "漏斗阶段需要互斥且可观测，否则转化率无法比较，也无法还原用户实际路径。"
+                .to_owned(),
+            tags: vec!["漏斗".to_owned(), "数据分析".to_owned()],
+            aliases: Vec::new(),
+            status: "stable".to_owned(),
+        },
+        KnowledgePointRecord {
+            id: "kp-user-segment".to_owned(),
+            node_id: "fw-io-04-01".to_owned(),
+            source_id: "source-funnel".to_owned(),
+            canonical_name: "用户分层".to_owned(),
+            definition: "依据行为或价值把用户划分为可行动的人群，并为不同层设计差异化策略。分层不是终点，关键是策略可验证。"
+                .to_owned(),
+            kp_type: "Concept".to_owned(),
+            difficulty: 2,
+            quote: "分层的质量标准不是标签数量，而是每一层是否对应不同且可执行的动作。"
+                .to_owned(),
+            tags: vec!["用户".to_owned(), "分层".to_owned()],
+            aliases: Vec::new(),
+            status: "pending".to_owned(),
+        },
+        KnowledgePointRecord {
+            id: "kp-python-scope".to_owned(),
+            node_id: "fw-py-03-02".to_owned(),
+            source_id: "source-retention".to_owned(),
+            canonical_name: "Python 作用域".to_owned(),
+            definition: "名称解析遵循 LEGB 顺序：局部、闭包、全局、内置。修改外层变量时必须声明 nonlocal 或 global。"
+                .to_owned(),
+            kp_type: "Concept".to_owned(),
+            difficulty: 2,
+            quote: "闭包捕获的是变量绑定，不是定义时的值；这解释了循环中延迟执行函数为何常读到最后一个值。"
+                .to_owned(),
+            tags: vec!["Python".to_owned(), "基础".to_owned()],
+            aliases: Vec::new(),
+            status: "stable".to_owned(),
+        },
+    ]
+}
+
+fn parsed_fixture_sample() -> Option<(SourceRecord, Option<KnowledgePointRecord>)> {
+    let request = ParseRequest {
+        html_bytes: TECH_BLOG,
+        url: Some("https://demo.local/parser-modules"),
+        content_type: Some("text/html; charset=utf-8"),
+        options: ParseOptions::default(),
+    };
+    let document = match sc_parser::pipeline::parse(&request) {
+        ParseOutcome::Ok(document) => document,
+        ParseOutcome::Err(_) => return None,
+    };
+    let source = SourceRecord {
+        id: "source-parser-article".to_owned(),
+        title: document.metadata.title.clone(),
+        platform: "本地演示语料".to_owned(),
+        format: "HTML".to_owned(),
+        author: document
+            .metadata
+            .byline
+            .clone()
+            .unwrap_or_else(|| "未署名".to_owned()),
+        added_at: "演示数据".to_owned(),
+        confidence: document.confidence,
+        char_count: document.stats.char_count,
+        excerpt: truncate_chars(&document.text, 280).to_owned(),
+        location: "fixtures/web/tech_blog.html".to_owned(),
+    };
+    let kp = match kp_extract(&document, &KpExtractOptions::default()) {
+        KpExtractOutcome::Ok(result) => {
+            result
+                .candidates
+                .into_iter()
+                .next()
+                .map(|candidate| KnowledgePointRecord {
+                    id: "kp-parser-module-demo".to_owned(),
+                    node_id: "fw-io-02-03".to_owned(),
+                    source_id: source.id.clone(),
+                    canonical_name: candidate.canonical_name,
+                    definition: candidate
+                        .definition
+                        .unwrap_or_else(|| truncate_chars(&candidate.quote, 240).to_owned()),
+                    kp_type: candidate.kp_type.as_str().to_owned(),
+                    difficulty: candidate.difficulty.value(),
+                    quote: candidate.quote,
+                    tags: vec!["解析器".to_owned(), "工程实践".to_owned()],
+                    aliases: candidate.aliases,
+                    status: "stable".to_owned(),
+                })
+        }
+        KpExtractOutcome::Err(_) => None,
+    };
+    Some((source, kp))
+}
+
+fn block_brief(block: &Block) -> String {
+    match block {
+        Block::Heading { level, text } => format!("H{level} · {text}"),
+        Block::Paragraph { text } => format!("段落 · {text}"),
+        Block::ListItem { ordered, text } => {
+            let marker = if *ordered { "有序列表" } else { "列表" };
+            format!("{marker} · {text}")
+        }
+        Block::Quote { text } => format!("引用 · {text}"),
+        Block::CodeBlock { lang, text } => {
+            format!("代码{} · {}", lang.as_deref().unwrap_or(""), text)
+        }
+        Block::Footnote { text } => format!("脚注 · {text}"),
+        Block::TableRow { cells } => format!("表格 · {}", cells.join(" | ")),
+    }
+}
+
+pub fn new_id(prefix: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or_default();
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("{prefix}-{millis}-{sequence}")
+}
+
+pub fn truncate_chars(value: &str, max: usize) -> &str {
+    if value.chars().count() <= max {
+        return value;
+    }
+    let end = value
+        .char_indices()
+        .nth(max)
+        .map(|(index, _)| index)
+        .unwrap_or(value.len());
+    &value[..end]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seed_contains_tree_sources_and_knowledge() {
+        let data = seed_data();
+        assert_eq!(data.nodes.len(), 51);
+        assert!(data.sources.len() >= 4);
+        assert!(data.knowledge_points.len() >= 8);
+        let view = snapshot(&data, None);
+        assert_eq!(view.stats.node_count, 51);
+        assert_eq!(view.selected_node_id, "fw-io-01-01");
+    }
+
+    #[test]
+    fn technical_fixture_flows_through_real_parser() {
+        let request = ParseFileRequest {
+            name: "tech_blog.html".to_owned(),
+            bytes: TECH_BLOG.to_vec(),
+            content_type: Some("text/html; charset=utf-8".to_owned()),
+            source_kind: Some("LocalFile".to_owned()),
+        };
+        match parse_import(&request) {
+            Ok(preview) => {
+                assert_eq!(preview.format, "HTML");
+                assert!(!preview.blocks.is_empty());
+                assert!(preview.confidence >= 30);
+            }
+            Err(error) => panic!("fixture unexpectedly failed: {error}"),
+        }
+    }
+}

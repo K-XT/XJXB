@@ -896,7 +896,7 @@ EXTERNAL_DEPENDENCY_WHITELIST = (
         version="0.4.3",
         license="MIT OR Apache-2.0",
         owner_task="T-16",
-        kind="transitive",
+        kind="direct",
     ),
     ExternalDependency(
         name="hashbrown",
@@ -1073,7 +1073,7 @@ LANGUAGE_LAYER_RULES = (
         name="门禁与配置",
         path_prefixes=(".github/", ""),
         allowed_source_suffixes=(".toml", ".lock", ".yml", ".yaml", ".gitignore"),
-        allowed_manifest_basenames=("justfile", ".gitignore"),
+        allowed_manifest_basenames=("justfile", ".gitignore", ".gitattributes"),
         owner_task="",
     ),
     LayerRule(

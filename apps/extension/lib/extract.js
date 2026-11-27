@@ -49,7 +49,9 @@ function buildBody(url, html) {
 const NOTICES = {
   "N-00": ["已收录", "done"],
   "N-01": ["请先配置端口与令牌", "configure"],
-  "N-02": ["令牌无效，请重新获取", "refetch-token"],
+  // N-02 同时覆盖 401(token_invalid) 与网络类失败（spec EX-D-15），文案不能只写"令牌无效"，
+  // 否则宿主未启动时会把用户引向错误的排查方向。
+  "N-02": ["连接已失效，请确认宿主已启动后重新获取", "refetch-token"],
   "N-03": ["端口不合法", "configure"],
   "N-04": ["当前页不可收录", "none"],
   "N-05": ["等待页面加载", "wait"],

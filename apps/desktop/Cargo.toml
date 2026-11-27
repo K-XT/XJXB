@@ -1,0 +1,29 @@
+[package]
+name = "sc-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "星际学伴桌面端"
+
+build = "build.rs"
+
+[dependencies]
+sc-agent = { workspace = true }
+sc-core = { workspace = true }
+sc-parser = { workspace = true }
+sc-tools = { workspace = true }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tauri = { version = "2" }
+
+[build-dependencies]
+tauri-build = { version = "2" }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[lints]
+workspace = true

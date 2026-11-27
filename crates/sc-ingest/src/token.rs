@@ -2,7 +2,6 @@
 //! 职责：熵源、一次性 token 的格式、常量时间比较与原子消费。
 
 use std::fmt;
-use std::io::Read;
 use std::sync::Mutex;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,8 +15,7 @@ pub struct SecretToken {
 impl SecretToken {
     pub(crate) fn generate() -> Result<Self, TokenGenFailed> {
         let mut bytes = [0u8; 32];
-        let mut file = std::fs::File::open("/dev/urandom").map_err(|_| TokenGenFailed)?;
-        file.read_exact(&mut bytes).map_err(|_| TokenGenFailed)?;
+        getrandom::fill(&mut bytes).map_err(|_| TokenGenFailed)?;
         Ok(Self {
             value: encode_base64url(&bytes),
         })
@@ -191,7 +189,10 @@ mod tests {
 
     #[test]
     fn si_token_gen_entropy_source() {
-        let marker = "/dev/".to_owned() + "urandom";
-        assert_eq!(include_str!("token.rs").matches(&marker).count(), 1);
+        let source = include_str!("token.rs");
+        let device_path = ["/", "dev", "/"].concat();
+        let cross_platform_api = ["getrandom", "::", "fill"].concat();
+        assert_eq!(source.matches(device_path.as_str()).count(), 0);
+        assert_eq!(source.matches(cross_platform_api.as_str()).count(), 1);
     }
 }

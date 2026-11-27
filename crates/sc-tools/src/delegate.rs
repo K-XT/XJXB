@@ -1,4 +1,4 @@
-use sc_parser::api::{ParseOutcome, ParseRequest};
+use sc_parser::api::{ParseOptions, ParseOutcome, ParseRequest};
 use sc_parser::api_image::ImageOutcome;
 
 use crate::contract::{
@@ -29,6 +29,24 @@ pub fn source_ingest(args: SourceIngestArgs<'_>, limits: ObservationLimits) -> T
     ToolOutcome::Ok(ingest_reg::register(args, limits))
 }
 
+/// 从 URL 末段取出文件名（含扩展名）作为解析格式提示；仅借用、不做百分号解码。
+fn hint_from_url(url: &str) -> Option<&str> {
+    let path = match url.find("://") {
+        Some(index) => url.get(index + 3..)?,
+        None => url,
+    };
+    let cut = path.find(['?', '#']).unwrap_or(path.len());
+    let path = path.get(..cut)?;
+    let last = path
+        .rsplit(['/', '\\'])
+        .find(|segment| !segment.trim().is_empty())?;
+    let last = last.trim();
+    if last.is_empty() || last == "." || last == ".." {
+        return None;
+    }
+    Some(last)
+}
+
 pub fn source_parse(args: SourceParseArgs<'_>, limits: ObservationLimits) -> ToolOutcome {
     if let Err(error) = validate::validate_limits(&limits) {
         return ToolOutcome::Err(error);
@@ -36,11 +54,27 @@ pub fn source_parse(args: SourceParseArgs<'_>, limits: ObservationLimits) -> Too
     if let Err(error) = validate::validate_source_parse(&args) {
         return ToolOutcome::Err(error);
     }
+    let base = args.options.cloned().unwrap_or_default();
+    let explicit = base
+        .format_hint
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|hint| !hint.is_empty());
+    let format_hint = if explicit {
+        base.format_hint.clone()
+    } else {
+        args.url
+            .and_then(hint_from_url)
+            .and_then(validate::clamp_format_hint)
+    };
     let request = ParseRequest {
         html_bytes: args.bytes,
         url: args.url,
         content_type: args.content_type,
-        options: args.options.cloned().unwrap_or_default(),
+        options: ParseOptions {
+            format_hint,
+            ..base
+        },
     };
     match sc_parser::pipeline::parse(&request) {
         ParseOutcome::Ok(document) => ToolOutcome::Ok(map::map_parse(document, limits)),

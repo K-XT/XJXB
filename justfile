@@ -74,13 +74,13 @@ test-regress:
 	@echo "未实现：test-regress 将在 T-20 启用（依据 development.md §3 / spec §5.3.1-4）" >&2; exit 1
 
 ui-dev:
-	@echo "未实现：ui-dev 将在 T-24 启用（依据 development.md §3 / spec §5.3.1-4）" >&2; exit 1
+	cargo +stable run -p sc-desktop
 
 dev:
-	@echo "未实现：dev 将在 T-01 启用（依据 development.md §3 / spec §5.3.1-4）" >&2; exit 1
+	cargo +stable run -p sc-desktop
 
 build:
-	@echo "未实现：build 将在 T-01 启用（依据 development.md §3 / spec §5.3.1-4）" >&2; exit 1
+	cargo +stable build --release -p sc-desktop
 
 build-mobile:
 	@echo "未实现：build-mobile 将在 T-34 启用（依据 development.md §3 / spec §5.3.1-4）" >&2; exit 1

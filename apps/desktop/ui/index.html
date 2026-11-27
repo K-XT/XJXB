@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light dark">
+    <title>星际学伴</title>
+    <link rel="stylesheet" href="styles.css">
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <header class="topbar">
+        <div class="brand-area">
+          <button id="toggleTree" class="icon-button" type="button" aria-label="折叠知识树" title="折叠知识树">
+            <span data-icon="panel-left"></span>
+          </button>
+          <button class="brand" type="button" data-action="home" aria-label="回到知识树首页">
+            <span class="brand-mark" aria-hidden="true">
+              <span class="brand-planet"></span>
+              <span class="brand-orbit"></span>
+            </span>
+            <span class="brand-copy">
+              <strong>星际学伴</strong>
+              <small>STELLAR COMPANION</small>
+            </span>
+          </button>
+        </div>
+
+        <div class="search-area">
+          <label class="global-search" for="globalSearch">
+            <span data-icon="search"></span>
+            <input id="globalSearch" type="search" autocomplete="off" placeholder="搜索知识点、来源或树节点">
+            <kbd>Ctrl K</kbd>
+          </label>
+          <div id="searchResults" class="search-results" hidden></div>
+        </div>
+
+        <div class="top-actions">
+          <button id="reviewShortcut" class="review-shortcut" type="button" data-view="review">
+            <span data-icon="calendar-check"></span>
+            <span>今日复习</span>
+            <span id="dueBadge" class="count-badge">0</span>
+          </button>
+          <button id="serviceButton" class="service-chip" type="button" data-action="status">
+            <span class="status-dot"></span>
+            <span>本地演示</span>
+          </button>
+          <button id="toggleAgent" class="icon-button mobile-agent-button" type="button" aria-label="显示 Agent" title="显示 Agent">
+            <span data-icon="bot"></span>
+          </button>
+          <button id="themeToggle" class="icon-button" type="button" aria-label="切换深浅色" title="切换深浅色">
+            <span data-icon="sun-moon"></span>
+          </button>
+        </div>
+      </header>
+
+      <div class="workspace">
+        <aside id="treePane" class="tree-pane" aria-label="知识树">
+          <div class="pane-heading">
+            <div>
+              <p class="eyebrow">MY KNOWLEDGE</p>
+              <h2>知识树</h2>
+            </div>
+            <button class="icon-button small" type="button" data-action="import" aria-label="采集内容" title="采集内容">
+              <span data-icon="plus"></span>
+            </button>
+          </div>
+
+          <div class="tree-filter">
+            <button class="filter-pill active" type="button" data-tree-filter="all">全部</button>
+            <button class="filter-pill" type="button" data-tree-filter="due">待复习</button>
+            <button class="filter-pill" type="button" data-tree-filter="gap">缺口</button>
+          </div>
+
+          <div id="treeRoot" class="tree-root" role="tree" aria-label="知识树节点"></div>
+
+          <div class="tree-footer">
+            <button class="footer-action" type="button" data-action="import">
+              <span class="footer-icon"><span data-icon="inbox"></span></span>
+              <span>
+                <strong>采集收件箱</strong>
+                <small><span id="inboxBadge">0</span> 篇待整理</small>
+              </span>
+              <span data-icon="chevron-right"></span>
+            </button>
+            <p><span id="sourceCount">0</span> 个来源 · <span id="knowledgeCount">0</span> 个知识点</p>
+          </div>
+        </aside>
+
+        <main id="contentPane" class="content-pane">
+          <div id="contentRoot" class="content-root"></div>
+        </main>
+
+        <aside id="agentPane" class="agent-pane" aria-label="Agent 助手">
+          <div class="agent-heading">
+            <div class="agent-identity">
+              <span class="agent-avatar">
+                <span data-icon="sparkles"></span>
+              </span>
+              <div>
+                <h2>星伴 Agent</h2>
+                <p><span class="status-dot"></span> 本地策略 · 可执行</p>
+              </div>
+            </div>
+            <button id="collapseAgent" class="icon-button small" type="button" aria-label="收起 Agent" title="收起 Agent">
+              <span data-icon="chevron-right"></span>
+            </button>
+          </div>
+
+          <div id="agentMessages" class="agent-messages" aria-live="polite"></div>
+
+          <div class="quick-prompts" aria-label="快捷指令">
+            <button type="button" data-prompt="整理收件箱到当前节点">整理收件箱</button>
+            <button type="button" data-prompt="检查今天该复习哪些卡片">今日复习</button>
+            <button type="button" data-prompt="找出当前分支里缺失的知识">查找缺口</button>
+          </div>
+
+          <form id="agentForm" class="agent-composer">
+            <label for="agentInput" class="sr-only">告诉 Agent 要做什么</label>
+            <textarea id="agentInput" rows="2" placeholder="告诉我要什么结果，不用写步骤…"></textarea>
+            <div class="composer-footer">
+              <span>Enter 发送 · Shift Enter 换行</span>
+              <button id="sendAgent" class="send-button" type="submit" aria-label="发送给 Agent">
+                <span data-icon="arrow-up"></span>
+              </button>
+            </div>
+          </form>
+        </aside>
+      </div>
+
+      <div id="dropOverlay" class="drop-overlay" hidden>
+        <div class="drop-card">
+          <span class="drop-icon"><span data-icon="upload-cloud"></span></span>
+          <h2>放下文件，交给本地解析器</h2>
+          <p>支持 HTML、Markdown、PDF、DOCX，单文件最大 30 MB</p>
+        </div>
+      </div>
+
+      <input id="fileInput" type="file" hidden multiple accept=".html,.htm,.md,.markdown,.pdf,.docx">
+      <div id="modalRoot"></div>
+      <div id="toastRoot" class="toast-root" aria-live="polite"></div>
+    </div>
+    <script src="app.js"></script>
+  </body>
+</html>

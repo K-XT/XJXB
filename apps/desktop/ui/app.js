@@ -1,0 +1,1504 @@
+const appElement = document.getElementById("app");
+const contentRoot = document.getElementById("contentRoot");
+const treeRoot = document.getElementById("treeRoot");
+const agentMessages = document.getElementById("agentMessages");
+const modalRoot = document.getElementById("modalRoot");
+const searchInput = document.getElementById("globalSearch");
+const searchResults = document.getElementById("searchResults");
+const fileInput = document.getElementById("fileInput");
+const dropOverlay = document.getElementById("dropOverlay");
+const agentInput = document.getElementById("agentInput");
+
+const invoke = (command, args = {}) => {
+  if (!window.__TAURI__ || !window.__TAURI__.core) {
+    return Promise.reject(new Error("未检测到 Tauri 宿主，请从桌面应用启动。"));
+  }
+  return window.__TAURI__.core.invoke(command, args);
+};
+
+const state = {
+  data: null,
+  selectedNodeId: null,
+  view: "knowledge",
+  contentTab: "knowledge",
+  treeFilter: "all",
+  expanded: new Set(["fw-io", "fw-io-01", "fw-py", "fw-ee"]),
+  treeOpen: true,
+  agentOpen: true,
+  agentBusy: false,
+  showReviewAnswer: false,
+  messages: [
+    {
+      role: "assistant",
+      initial: true,
+      summary:
+        "桌面宿主与 Rust 解析器已经接通。我可以读取本地知识树、检查收件箱、生成执行轨迹；涉及 WorkBuddy 模型的语义合并会明确标为待接入。",
+    },
+  ],
+};
+
+const ICONS = {
+  "panel-left": '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  "calendar-check":
+    '<path d="M8 2v4M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18M9 16l2 2 4-4"/>',
+  bot: '<rect width="16" height="12" x="4" y="8" rx="2"/><path d="M9 12h.01M15 12h.01M12 2v6M8 20h8"/>',
+  "sun-moon":
+    '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.42 1.42"/>',
+  plus: '<path d="M5 12h14M12 5v14"/>',
+  inbox:
+    '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
+  "chevron-right": '<path d="m9 18 6-6-6-6"/>',
+  "chevron-down": '<path d="m6 9 6 6 6-6"/>',
+  sparkles:
+    '<path d="m12 3-1.9 5.1L5 10l5.1 1.9L12 17l1.9-5.1L19 10l-5.1-1.9L12 3z"/><path d="M5 3v4M3 5h4M19 17v4M17 19h4"/>',
+  "arrow-up": '<path d="m5 12 7-7 7 7M12 19V5"/>',
+  "upload-cloud":
+    '<path d="M12 13v8M8 17l4-4 4 4"/><path d="M20 16.7A5 5 0 0 0 18 7h-1.3A8 8 0 1 0 4 15.3"/>',
+  "arrow-right": '<path d="M5 12h14M13 6l6 6-6 6"/>',
+  "file-text":
+    '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v5h5M8 13h8M8 17h6"/>',
+  "folder-tree":
+    '<path d="M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 3h-4a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1z"/><path d="M20 21a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 14h-4a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1zM6 10v8"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  quote: '<path d="M3 21c3 0 7-1 7-8V5c0-1.25-.75-2-2-2H4c-1.25 0-2 .75-2 2v4c0 1.25.75 2 2 2h3c0 3-1 4-4 4v4zM14 21c3 0 7-1 7-8V5c0-1.25-.75-2-2-2h-4c-1.25 0-2 .75-2 2v4c0 1.25.75 2 2 2h3c0 3-1 4-4 4v4z"/>',
+  target:
+    '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+  "check-circle": '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><path d="m9 11 3 3L22 4"/>',
+  "alert-circle": '<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
+  refresh:
+    '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  shield: '<path d="M20 13c0 5-3.5 7.5-8 9-4.5-1.5-8-4-8-9V5l8-3 8 3z"/><path d="m9 12 2 2 4-4"/>',
+  database:
+    '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5M3 12a9 3 0 0 0 18 0"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  check: '<path d="m20 6-11 11-5-5"/>',
+  star: '<path d="m12 2 3.1 6.3 6.9 1-5 4.9 1.2 6.8-6.2-3.2-6.2 3.2L7 14.2 2 9.3l6.9-1L12 2z"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  "git-branch":
+    '<circle cx="6" cy="3" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="6" cy="21" r="2"/><path d="M6 5v14M18 8a4 4 0 0 1-4 4H6"/>',
+};
+
+function icon(name, size = 18) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ICONS.info}</svg>`;
+}
+
+function hydrateIcons(root = document) {
+  root.querySelectorAll("[data-icon]").forEach((element) => {
+    element.innerHTML = icon(element.dataset.icon, element.dataset.size || 18);
+  });
+}
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+
+function truncate(value, length = 120) {
+  const text = String(value ?? "");
+  return text.length > length ? `${text.slice(0, length)}…` : text;
+}
+
+function normalize(value) {
+  return String(value ?? "").toLowerCase();
+}
+
+function nodeById(id) {
+  return state.data?.nodes.find((node) => node.id === id) || null;
+}
+
+function kpById(id) {
+  return state.data?.knowledgePoints.find((kp) => kp.id === id) || null;
+}
+
+function sourceById(id) {
+  return state.data?.sources.find((source) => source.id === id) || null;
+}
+
+function childrenOf(nodeId) {
+  return (state.data?.nodes || [])
+    .filter((node) => node.parentId === nodeId)
+    .sort((left, right) => left.orderKey - right.orderKey || left.title.localeCompare(right.title));
+}
+
+function roots() {
+  return (state.data?.nodes || [])
+    .filter((node) => !node.parentId)
+    .sort((left, right) => left.orderKey - right.orderKey);
+}
+
+function descendantIds(nodeId) {
+  const ids = new Set([nodeId]);
+  const visit = (parentId) => {
+    childrenOf(parentId).forEach((child) => {
+      ids.add(child.id);
+      visit(child.id);
+    });
+  };
+  visit(nodeId);
+  return ids;
+}
+
+function ancestorsOf(nodeId) {
+  const chain = [];
+  let cursor = nodeById(nodeId);
+  while (cursor) {
+    chain.unshift(cursor);
+    cursor = cursor.parentId ? nodeById(cursor.parentId) : null;
+  }
+  return chain;
+}
+
+function knowledgeForNode(nodeId) {
+  const ids = descendantIds(nodeId);
+  return state.data.knowledgePoints.filter((kp) => ids.has(kp.nodeId));
+}
+
+function sourceForKnowledge(kp) {
+  return sourceById(kp.sourceId);
+}
+
+function typeMeta(type) {
+  return {
+    Concept: { label: "概念", symbol: "○" },
+    Method: { label: "方法", symbol: "▷" },
+    Case: { label: "案例", symbol: "□" },
+    Tool: { label: "工具", symbol: "⬡" },
+  }[type] || { label: "概念", symbol: "○" };
+}
+
+function difficultyLabel(difficulty) {
+  return ["入门", "基础", "进阶", "高级", "专家"][Math.max(0, Math.min(4, difficulty - 1))];
+}
+
+function statusLabel(status) {
+  if (status === "conflict") return "存在对立观点";
+  if (status === "pending") return "待确认";
+  return "";
+}
+
+function selectedNode() {
+  return nodeById(state.selectedNodeId) || state.data?.nodes[0] || null;
+}
+
+async function boot() {
+  restorePreferences();
+  bindEvents();
+  renderLoading();
+  try {
+    await refresh(false);
+  } catch (error) {
+    renderFatal(error);
+  }
+}
+
+async function refresh(preserveSelection = true) {
+  const snapshot = await invoke("bootstrap");
+  state.data = snapshot;
+  if (!preserveSelection || !nodeById(state.selectedNodeId)) {
+    state.selectedNodeId = snapshot.selectedNodeId;
+  }
+  if (state.view === "knowledge") {
+    ancestorsOf(state.selectedNodeId).forEach((node) => state.expanded.add(node.id));
+  }
+  renderAll();
+}
+
+function restorePreferences() {
+  const theme = localStorage.getItem("sc.theme");
+  if (theme === "dark" || theme === "light") {
+    document.documentElement.dataset.theme = theme;
+  } else if (window.matchMedia("(prefers-color-scheme: dark)").matches) {
+    document.documentElement.dataset.theme = "dark";
+  }
+  if (localStorage.getItem("sc.treeClosed") === "1") {
+    state.treeOpen = false;
+  }
+  if (localStorage.getItem("sc.agentClosed") === "1") {
+    state.agentOpen = false;
+  }
+  hydrateIcons();
+}
+
+function bindEvents() {
+  document.getElementById("themeToggle").addEventListener("click", toggleTheme);
+  document.getElementById("toggleTree").addEventListener("click", () => {
+    state.treeOpen = !state.treeOpen;
+    applyPanelState();
+    localStorage.setItem("sc.treeClosed", state.treeOpen ? "0" : "1");
+  });
+  document.getElementById("toggleAgent").addEventListener("click", () => {
+    state.agentOpen = true;
+    applyPanelState();
+    localStorage.setItem("sc.agentClosed", "0");
+  });
+  document.getElementById("collapseAgent").addEventListener("click", () => {
+    state.agentOpen = false;
+    applyPanelState();
+    localStorage.setItem("sc.agentClosed", "1");
+  });
+  fileInput.addEventListener("change", () => {
+    handleFiles(fileInput.files);
+    fileInput.value = "";
+  });
+  document.getElementById("agentForm").addEventListener("submit", submitAgent);
+  agentInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      document.getElementById("agentForm").requestSubmit();
+    }
+  });
+  agentInput.addEventListener("input", () => {
+    agentInput.style.height = "auto";
+    agentInput.style.height = `${Math.min(agentInput.scrollHeight, 130)}px`;
+  });
+  searchInput.addEventListener("input", renderSearch);
+  searchInput.addEventListener("focus", () => {
+    if (searchInput.value.trim()) renderSearch();
+  });
+  document.addEventListener("click", handleDelegatedClick);
+  document.addEventListener("keydown", handleKeydown);
+  treeRoot.addEventListener("keydown", handleTreeKeydown);
+  bindDragAndDrop();
+}
+
+function bindDragAndDrop() {
+  let dragDepth = 0;
+  window.addEventListener("dragenter", (event) => {
+    if (!event.dataTransfer?.types?.includes("Files")) return;
+    event.preventDefault();
+    dragDepth += 1;
+    dropOverlay.hidden = false;
+  });
+  window.addEventListener("dragover", (event) => {
+    if (!event.dataTransfer?.types?.includes("Files")) return;
+    event.preventDefault();
+  });
+  window.addEventListener("dragleave", (event) => {
+    if (!event.dataTransfer?.types?.includes("Files")) return;
+    event.preventDefault();
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) dropOverlay.hidden = true;
+  });
+  window.addEventListener("drop", (event) => {
+    event.preventDefault();
+    dragDepth = 0;
+    dropOverlay.hidden = true;
+    if (event.dataTransfer?.files?.length) handleFiles(event.dataTransfer.files);
+  });
+}
+
+function toggleTheme() {
+  const dark = document.documentElement.dataset.theme === "dark";
+  document.documentElement.dataset.theme = dark ? "light" : "dark";
+  localStorage.setItem("sc.theme", dark ? "light" : "dark");
+}
+
+function applyPanelState() {
+  appElement.classList.toggle("tree-closed", !state.treeOpen);
+  appElement.classList.toggle("agent-closed", !state.agentOpen);
+  document.getElementById("toggleTree").setAttribute("aria-label", state.treeOpen ? "折叠知识树" : "展开知识树");
+  document.getElementById("toggleAgent").setAttribute("aria-label", state.agentOpen ? "收起 Agent" : "显示 Agent");
+}
+
+function renderLoading() {
+  contentRoot.innerHTML = `
+    <div class="loading-shell">
+      <div class="loading-card">
+        <div class="skeleton-line medium"></div>
+        <div class="skeleton-line short"></div>
+        <div class="skeleton-line"></div>
+        <div class="skeleton-line"></div>
+        <div class="skeleton-line medium"></div>
+      </div>
+    </div>
+  `;
+}
+
+function renderFatal(error) {
+  contentRoot.innerHTML = `
+    <div class="empty-state">
+      <div class="empty-illustration">
+        <span class="empty-ring"></span>
+        <span class="empty-planet">${icon("alert-circle", 26)}</span>
+      </div>
+      <h2>桌面宿主没有正常响应</h2>
+      <p>${escapeHtml(error?.message || error)}</p>
+      <button class="button primary" data-action="retry-boot">${icon("refresh")}重试</button>
+    </div>
+  `;
+}
+
+function renderAll() {
+  if (!state.data) return;
+  document.getElementById("dueBadge").textContent = String(state.data.stats.dueCount);
+  document.getElementById("inboxBadge").textContent = String(state.data.stats.inboxCount);
+  document.getElementById("sourceCount").textContent = String(state.data.stats.sourceCount);
+  document.getElementById("knowledgeCount").textContent = String(state.data.stats.knowledgeCount);
+  renderTree();
+  renderContent();
+  renderAgentMessages();
+  applyPanelState();
+}
+
+function renderTree() {
+  const validIds = visibleTreeIds();
+  const rendered = roots()
+    .filter((node) => validIds.has(node.id))
+    .map((node) => renderTreeNode(node, 0, validIds))
+    .join("");
+  treeRoot.innerHTML =
+    rendered ||
+    `<div class="tree-empty">当前筛选条件下没有节点<br>切回“全部”查看完整知识树</div>`;
+  renderSearch();
+}
+
+function visibleTreeIds() {
+  if (state.treeFilter === "all") {
+    return new Set(state.data.nodes.map((node) => node.id));
+  }
+  const dueKpIds = new Set(state.data.reviews.filter((review) => review.due).map((review) => review.kpId));
+  const matching = new Set();
+  state.data.nodes.forEach((node) => {
+    const nodeKnowledge = state.data.knowledgePoints.filter((kp) => kp.nodeId === node.id);
+    const relevant =
+      state.treeFilter === "gap"
+        ? node.gap
+        : nodeKnowledge.some((kp) => dueKpIds.has(kp.id));
+    if (relevant) {
+      ancestorsOf(node.id).forEach((parent) => matching.add(parent.id));
+    }
+  });
+  return matching;
+}
+
+function renderTreeNode(node, depth, validIds) {
+  const children = childrenOf(node.id).filter((child) => validIds.has(child.id));
+  const hasChildren = children.length > 0;
+  const expanded = state.expanded.has(node.id);
+  const selected = state.selectedNodeId === node.id;
+  const count = node.kpCount;
+  const arrow = hasChildren
+    ? `<button class="tree-arrow ${expanded ? "expanded" : ""}" type="button" tabindex="-1" data-action="toggle-tree" data-node-id="${escapeHtml(node.id)}" aria-label="${expanded ? "收起" : "展开"} ${escapeHtml(node.title)}">${icon("chevron-right", 12)}</button>`
+    : `<span class="tree-arrow placeholder">${icon("chevron-right", 12)}</span>`;
+  const childMarkup =
+    hasChildren && expanded
+      ? `<div class="tree-children" style="--parent-depth:${depth}" role="group">${children
+          .map((child) => renderTreeNode(child, depth + 1, validIds))
+          .join("")}</div>`
+      : "";
+  return `
+    <div class="tree-node" role="none">
+      <div class="tree-row ${selected ? "selected" : ""}" style="--depth:${depth}" role="treeitem"
+        tabindex="${selected ? "0" : "-1"}" aria-selected="${selected}" aria-expanded="${hasChildren ? expanded : "false"}"
+        data-action="select-node" data-node-id="${escapeHtml(node.id)}">
+        ${arrow}
+        ${node.gap ? '<span class="gap-dot" title="知识缺口"></span>' : ""}
+        <span class="tree-title">${escapeHtml(node.title)}</span>
+        ${count ? `<span class="tree-count">${count}</span>` : ""}
+        <span class="mastery-bar" title="掌握度 ${node.mastery}%" aria-label="掌握度 ${node.mastery}%"><span style="--mastery:${node.mastery}"></span></span>
+      </div>
+      ${childMarkup}
+    </div>
+  `;
+}
+
+function renderContent() {
+  if (state.view === "inbox") {
+    renderInbox();
+    return;
+  }
+  if (state.view === "review") {
+    renderReview();
+    return;
+  }
+  renderKnowledge();
+}
+
+function renderKnowledge() {
+  const node = selectedNode();
+  if (!node) {
+    contentRoot.innerHTML = "";
+    return;
+  }
+  const breadcrumbs = ancestorsOf(node.id)
+    .map(
+      (item, index) =>
+        `${index ? icon("chevron-right", 12) : ""}<button type="button" data-action="select-node" data-node-id="${escapeHtml(item.id)}">${escapeHtml(item.title)}</button>`,
+    )
+    .join("");
+  const allKnowledge = knowledgeForNode(node.id);
+  const directKnowledge = state.data.knowledgePoints.filter((kp) => kp.nodeId === node.id);
+  const sourceIds = new Set(allKnowledge.map((kp) => kp.sourceId));
+  const sources = state.data.sources.filter((source) => sourceIds.has(source.id));
+  const gapMarkup = node.gap
+    ? `<section class="gap-banner">
+        <span>${icon("alert-circle")}</span>
+        <div>
+          <strong>这里有一条前置缺口</strong>
+          <p>这个节点被其他知识点引用，但尚无独立内容。后续接入云模型后，可生成 2–3 条白名单来源进行补全。</p>
+        </div>
+      </section>`
+    : "";
+  contentRoot.innerHTML = `
+    <nav class="breadcrumbs" aria-label="面包屑">${breadcrumbs}</nav>
+    <header class="page-header">
+      <div class="page-header-copy">
+        <div class="page-kicker">${icon("folder-tree", 14)} ${node.gap ? "待补全节点" : "知识树节点"} · ${directKnowledge.length} 个直属知识点</div>
+        <h1 class="page-title">${escapeHtml(node.title)}</h1>
+        <p class="page-subtitle">${node.gap ? "补充前置内容后，Agent 会自动把相关知识重新对齐。" : "把分散内容沉淀为可检索、可复习、可回溯的知识单元。"}</p>
+      </div>
+      <div class="header-actions">
+        <button class="button" type="button" data-action="import">${icon("inbox")}采集</button>
+        <button class="button primary" type="button" data-action="ask-organize">${icon("sparkles")}开始整理</button>
+      </div>
+    </header>
+    ${gapMarkup}
+    <section class="metric-strip" aria-label="节点统计">
+      <div class="metric">
+        <div class="metric-label">${icon("target", 12)} 掌握度</div>
+        <div class="metric-value mastery-value">${node.mastery}%</div>
+        <div class="metric-foot">参考值，不用于评分</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">${icon("check-circle", 12)} 知识点</div>
+        <div class="metric-value">${allKnowledge.length}</div>
+        <div class="metric-foot">当前分支累计</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">${icon("link", 12)} 来源</div>
+        <div class="metric-value">${sources.length}</div>
+        <div class="metric-foot">均可追溯到引用片段</div>
+      </div>
+      <div class="metric">
+        <div class="metric-label">${icon("git-branch", 12)} 子节点</div>
+        <div class="metric-value">${node.childCount}</div>
+        <div class="metric-foot">${node.gap ? "含 1 个待补全节点" : "结构已载入"}</div>
+      </div>
+    </section>
+    <div class="section-bar">
+      <div>
+        <h2>${state.contentTab === "knowledge" ? "相关知识点" : "来源记录"}</h2>
+        <p>${state.contentTab === "knowledge" ? "从当前节点及子分支汇总" : "每次采集都保留原始位置与引用"}</p>
+      </div>
+      <div class="segmented" role="tablist" aria-label="内容视图">
+        <button class="${state.contentTab === "knowledge" ? "active" : ""}" type="button" data-content-tab="knowledge" role="tab" aria-selected="${state.contentTab === "knowledge"}">知识点</button>
+        <button class="${state.contentTab === "sources" ? "active" : ""}" type="button" data-content-tab="sources" role="tab" aria-selected="${state.contentTab === "sources"}">来源</button>
+      </div>
+    </div>
+    ${state.contentTab === "knowledge" ? renderKnowledgeCards(allKnowledge) : renderSourceCards(sources)}
+  `;
+}
+
+function renderKnowledgeCards(knowledge) {
+  if (!knowledge.length) {
+    return renderEmptyState({
+      title: "这个分支还没有知识点",
+      description: "导入一篇 PDF、Word、Markdown 或网页，再把解析出的候选知识点整理进来。",
+      action: "import",
+      actionLabel: "导入第一篇内容",
+    });
+  }
+  return `<div class="card-grid">${knowledge
+    .map((kp) => {
+      const type = typeMeta(kp.kpType);
+      const source = sourceForKnowledge(kp);
+      const status = statusLabel(kp.status);
+      return `
+        <button class="knowledge-card ${kp.status}" type="button" data-action="open-kp" data-kp-id="${escapeHtml(kp.id)}">
+          <div class="card-top">
+            <span class="type-symbol" aria-hidden="true">${type.symbol}</span>
+            <span class="type-label">${type.label}</span>
+            <span class="card-title">${escapeHtml(kp.canonicalName)}</span>
+            ${status ? `<span class="${kp.status === "conflict" ? "conflict-pill" : "pending-pill"}">${status}</span>` : ""}
+            <span class="difficulty">${difficultyLabel(kp.difficulty)}</span>
+          </div>
+          <p class="card-definition">${escapeHtml(kp.definition)}</p>
+          <div class="card-footer">
+            ${icon("link", 12)}
+            <span>${escapeHtml(source?.title || "本地知识")}</span>
+            <span class="dot-separator"></span>
+            <span>${escapeHtml(nodeById(kp.nodeId)?.title || "未挂载")}</span>
+            <span class="dot-separator"></span>
+            <span>${escapeHtml(source?.format || "本地")}</span>
+          </div>
+        </button>
+      `;
+    })
+    .join("")}</div>`;
+}
+
+function renderSourceCards(sources) {
+  if (!sources.length) {
+    return renderEmptyState({
+      title: "还没有来源记录",
+      description: "导入内容后，原文位置、作者、格式和置信度会一起保留。",
+      action: "import",
+      actionLabel: "开始采集",
+    });
+  }
+  return `<div class="source-list">${sources
+    .map(
+      (source) => `
+        <article class="source-card">
+          <span class="source-format">${escapeHtml(source.format)}</span>
+          <div>
+            <h3 class="source-title">${escapeHtml(source.title)}</h3>
+            <p class="source-excerpt">${escapeHtml(source.excerpt)}</p>
+            <div class="source-meta">
+              <span>${escapeHtml(source.platform)}</span>
+              <span class="dot-separator"></span>
+              <span>${escapeHtml(source.author)}</span>
+              <span class="dot-separator"></span>
+              <span>${escapeHtml(source.addedAt)}</span>
+              <span class="dot-separator"></span>
+              <span>置信度 ${source.confidence}%</span>
+            </div>
+          </div>
+          <button class="source-link" type="button" data-action="open-source" data-source-id="${escapeHtml(source.id)}" aria-label="查看来源">${icon("eye")}</button>
+        </article>
+      `,
+    )
+    .join("")}</div>`;
+}
+
+function renderInbox() {
+  const previews = state.data.previews;
+  contentRoot.innerHTML = `
+    <div class="page-kicker">${icon("inbox", 14)} COLLECTION INBOX</div>
+    <header class="page-header">
+      <div class="page-header-copy">
+        <h1 class="page-title">采集收件箱</h1>
+        <p class="page-subtitle">文件先经本地 Rust 解析器抽取正文与候选知识点，再确认挂载到知识树。</p>
+      </div>
+      <div class="header-actions">
+        <button class="button primary" type="button" data-action="import">${icon("plus")}导入文件</button>
+      </div>
+    </header>
+    <section class="drop-zone" data-action="import">
+      <div class="drop-zone-icon">${icon("upload-cloud", 22)}</div>
+      <h2>拖拽文件，或点击选择</h2>
+      <p>HTML · Markdown · PDF · DOCX　单文件 ≤ 30 MB</p>
+      <button class="button" type="button" data-action="import">${icon("file-text")}选择文件</button>
+    </section>
+    <div class="section-bar">
+      <div>
+        <h2>待整理内容</h2>
+        <p>${previews.length ? `${previews.length} 篇等待确认` : "当前没有待处理内容"}</p>
+      </div>
+    </div>
+    ${
+      previews.length
+        ? `<div class="inbox-list">${previews.map(renderPreviewCard).join("")}</div>`
+        : renderEmptyState({
+            title: "收件箱是空的",
+            description: "可以从本地导入内容，也可以先把演示数据里的知识点挂载关系检查一遍。",
+            action: "home",
+            actionLabel: "回到知识树",
+          })
+    }
+    <div class="section-bar">
+      <div>
+        <h2>最近来源</h2>
+        <p>解析结果与原文位置保存在本地</p>
+      </div>
+    </div>
+    ${renderSourceCards(state.data.sources.slice(-4).reverse())}
+  `;
+}
+
+function renderPreviewCard(preview) {
+  return `
+    <article class="preview-card">
+      <div class="preview-card-head">
+        <span class="preview-icon">${icon("file-text", 20)}</span>
+        <div class="preview-card-copy">
+          <h3>${escapeHtml(preview.title)}</h3>
+          <p>${escapeHtml(preview.format)} · ${preview.blockCount} 块 · ${preview.charCount.toLocaleString()} 字符 · ${preview.candidates.length} 个候选</p>
+        </div>
+        <span class="chip success">置信度 ${preview.confidence}%</span>
+      </div>
+      <p class="source-excerpt">${escapeHtml(preview.excerpt)}</p>
+      <div class="preview-actions">
+        <button class="button primary" type="button" data-action="open-preview" data-preview-id="${escapeHtml(preview.id)}">查看并入库</button>
+        <button class="button ghost" type="button" data-action="remove-preview" data-preview-id="${escapeHtml(preview.id)}">移除</button>
+      </div>
+    </article>
+  `;
+}
+
+function renderReview() {
+  const dueReviews = state.data.reviews.filter((review) => review.due);
+  const total = state.data.reviews.length;
+  const completed = Math.max(0, total - dueReviews.length);
+  const percent = total ? Math.round((completed / total) * 100) : 100;
+  if (!dueReviews.length) {
+    contentRoot.innerHTML = `
+      <div class="review-shell">
+        <div class="page-kicker">${icon("calendar-check", 14)} DAILY REVIEW</div>
+        <header class="page-header">
+          <div class="page-header-copy">
+            <h1 class="page-title">今日复习</h1>
+            <p class="page-subtitle">把当天的卡片清完即可，不需要追求一次记牢。</p>
+          </div>
+        </header>
+        ${renderEmptyState({
+          title: "今天的复习已经完成",
+          description: "下一次复习会按评级自动排期。导入更多内容后，新的知识点会加入队列。",
+          action: "home",
+          actionLabel: "继续浏览知识树",
+        })}
+      </div>
+    `;
+    return;
+  }
+  const review = dueReviews[0];
+  const kp = kpById(review.kpId);
+  if (!kp) {
+    review.due = false;
+    renderReview();
+    return;
+  }
+  const type = typeMeta(kp.kpType);
+  const source = sourceForKnowledge(kp);
+  contentRoot.innerHTML = `
+    <div class="review-shell">
+      <nav class="breadcrumbs"><button type="button" data-action="home">知识树</button>${icon("chevron-right", 12)}今日复习</nav>
+      <header class="page-header">
+        <div class="page-header-copy">
+          <h1 class="page-title">今日复习</h1>
+          <p class="page-subtitle">先回忆，再看答案。你的评级只影响下次出现时间。</p>
+        </div>
+      </header>
+      <div class="review-progress">
+        <div class="review-progress-copy">
+          <strong>${completed} / ${total}</strong>
+          <span>今日已完成</span>
+        </div>
+        <div class="progress-track" aria-label="复习进度 ${percent}%"><span style="width:${percent}%"></span></div>
+      </div>
+      <article class="flash-card">
+        <div class="flash-card-top">
+          <span class="chip">${type.label}</span>
+          <span class="flash-index">CARD ${String(completed + 1).padStart(2, "0")}</span>
+        </div>
+        <div class="flash-front">
+          <div>
+            <div class="flash-type">${escapeHtml(source?.title || "本地知识")}</div>
+            <h2 class="flash-question">${escapeHtml(kp.canonicalName)}</h2>
+            <p class="flash-hint">${state.showReviewAnswer ? "对照下面的定义，检查自己是否遗漏关键点" : "先在脑中说出定义，再显示答案"}</p>
+          </div>
+        </div>
+        ${
+          state.showReviewAnswer
+            ? `<div class="flash-answer">
+                <div class="flash-answer-label">参考答案</div>
+                <p>${escapeHtml(kp.definition)}</p>
+              </div>
+              <div class="rating-row">
+                <button class="rating-button forgot" type="button" data-action="rate-review" data-rating="forgot"><strong>忘了</strong><small>明天再出现</small></button>
+                <button class="rating-button fuzzy" type="button" data-action="rate-review" data-rating="fuzzy"><strong>有点印象</strong><small>间隔稍微拉长</small></button>
+                <button class="rating-button easy" type="button" data-action="rate-review" data-rating="easy"><strong>很简单</strong><small>明显延长间隔</small></button>
+              </div>`
+            : `<div class="rating-row" style="grid-template-columns:1fr">
+                <button class="rating-button easy" type="button" data-action="show-answer"><strong>显示答案</strong><small>空格键也可以</small></button>
+              </div>`
+        }
+      </article>
+    </div>
+  `;
+}
+
+function renderEmptyState({ title, description, action, actionLabel }) {
+  return `
+    <div class="empty-state">
+      <div class="empty-illustration">
+        <span class="empty-ring"></span>
+        <span class="empty-planet">${icon("sparkles", 26)}</span>
+        <span class="empty-star one"></span>
+        <span class="empty-star two"></span>
+      </div>
+      <h2>${escapeHtml(title)}</h2>
+      <p>${escapeHtml(description)}</p>
+      <button class="button primary" type="button" data-action="${escapeHtml(action)}">${escapeHtml(actionLabel)}</button>
+    </div>
+  `;
+}
+
+function renderAgentMessages() {
+  const messages = state.messages
+    .map((message) => {
+      if (message.role === "user") {
+        return `
+          <div class="agent-message user">
+            <div class="message-bubble"><p>${escapeHtml(message.text)}</p></div>
+          </div>
+        `;
+      }
+      if (message.initial) {
+        return `
+          <div class="agent-message">
+            <span class="message-avatar">${icon("sparkles", 14)}</span>
+            <div class="message-bubble">
+              <p>${escapeHtml(message.summary)}</p>
+            </div>
+          </div>
+        `;
+      }
+      const result = message.result;
+      return `
+        <div class="agent-message">
+          <span class="message-avatar">${icon("sparkles", 14)}</span>
+          <div class="message-bubble">
+            <p>${escapeHtml(result.summary)}</p>
+            ${
+              result.plan?.length
+                ? `<div class="agent-plan">
+                    <div class="agent-plan-title">执行计划 · ${escapeHtml(result.state)}</div>
+                    <ol>${result.plan.map((step) => `<li>${escapeHtml(step.intent)}</li>`).join("")}</ol>
+                  </div>`
+                : ""
+            }
+            ${
+              result.steps?.length
+                ? `<details class="agent-steps" open>
+                    <summary>▸ 本地执行轨迹 · ${result.steps.length} 步</summary>
+                    <div class="step-list">
+                      ${result.steps
+                        .map(
+                          (step) => `
+                            <div class="agent-step">
+                              <strong>${String(step.seq).padStart(2, "0")} · ${escapeHtml(step.toolLabel)}</strong>
+                              <span>${escapeHtml(step.detail)}</span>
+                            </div>
+                          `,
+                        )
+                        .join("")}
+                    </div>
+                  </details>`
+                : ""
+            }
+            ${
+              result.canApply
+                ? `<div class="apply-action"><button class="button primary" type="button" data-action="apply-agent" data-run-id="${escapeHtml(result.runId)}">${icon("check")}${escapeHtml(result.applyLabel)}</button></div>`
+                : ""
+            }
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+  agentMessages.innerHTML =
+    messages +
+    (state.agentBusy
+      ? `<div class="agent-message">
+          <span class="message-avatar">${icon("sparkles", 14)}</span>
+          <div class="message-bubble"><span class="typing-indicator" aria-label="Agent 正在执行"><i></i><i></i><i></i></span></div>
+        </div>`
+      : "");
+  agentMessages.scrollTop = agentMessages.scrollHeight;
+}
+
+function renderSearch() {
+  const query = normalize(searchInput.value.trim());
+  if (!query || !state.data) {
+    searchResults.hidden = true;
+    searchResults.innerHTML = "";
+    return;
+  }
+  const nodes = state.data.nodes
+    .filter((node) => normalize(node.title).includes(query))
+    .slice(0, 5);
+  const knowledge = state.data.knowledgePoints
+    .filter((kp) => {
+      const haystack = [kp.canonicalName, kp.definition, ...(kp.tags || []), ...(kp.aliases || [])].join(" ");
+      return normalize(haystack).includes(query);
+    })
+    .slice(0, 7);
+  const sources = state.data.sources
+    .filter((source) => normalize(`${source.title} ${source.author} ${source.excerpt}`).includes(query))
+    .slice(0, 3);
+  const parts = [];
+  if (knowledge.length) {
+    parts.push(`<div class="search-section-label">知识点</div>`);
+    parts.push(
+      knowledge
+        .map(
+          (kp) => `
+            <button class="search-result" type="button" data-action="search-kp" data-kp-id="${escapeHtml(kp.id)}">
+              <span>${typeMeta(kp.kpType).symbol}</span>
+              <span><strong>${escapeHtml(kp.canonicalName)}</strong><small>${escapeHtml(truncate(kp.definition, 64))}</small></span>
+            </button>
+          `,
+        )
+        .join(""),
+    );
+  }
+  if (nodes.length) {
+    parts.push(`<div class="search-section-label">知识树</div>`);
+    parts.push(
+      nodes
+        .map(
+          (node) => `
+            <button class="search-result" type="button" data-action="search-node" data-node-id="${escapeHtml(node.id)}">
+              <span>${icon("folder-tree", 14)}</span>
+              <span><strong>${escapeHtml(node.title)}</strong><small>${node.kpCount} 个知识点 · ${node.childCount} 个子节点</small></span>
+            </button>
+          `,
+        )
+        .join(""),
+    );
+  }
+  if (sources.length) {
+    parts.push(`<div class="search-section-label">来源</div>`);
+    parts.push(
+      sources
+        .map(
+          (source) => `
+            <button class="search-result" type="button" data-action="search-source" data-source-id="${escapeHtml(source.id)}">
+              <span>${icon("file-text", 14)}</span>
+              <span><strong>${escapeHtml(source.title)}</strong><small>${escapeHtml(source.format)} · ${escapeHtml(source.author)}</small></span>
+            </button>
+          `,
+        )
+        .join(""),
+    );
+  }
+  searchResults.innerHTML = parts.length ? parts.join("") : `<div class="tree-empty">没有找到匹配内容</div>`;
+  searchResults.hidden = false;
+}
+
+function handleDelegatedClick(event) {
+  const actionElement = event.target.closest("[data-action]");
+  const viewElement = event.target.closest("[data-view]");
+  const tabElement = event.target.closest("[data-content-tab]");
+  const filterElement = event.target.closest("[data-tree-filter]");
+  const promptElement = event.target.closest("[data-prompt]");
+
+  if (!event.target.closest(".search-area")) searchResults.hidden = true;
+  if (promptElement) {
+    agentInput.value = promptElement.dataset.prompt;
+    document.getElementById("agentForm").requestSubmit();
+    return;
+  }
+  if (filterElement) {
+    state.treeFilter = filterElement.dataset.treeFilter;
+    document.querySelectorAll("[data-tree-filter]").forEach((button) => {
+      button.classList.toggle("active", button === filterElement);
+    });
+    renderTree();
+    return;
+  }
+  if (tabElement) {
+    state.contentTab = tabElement.dataset.contentTab;
+    renderKnowledge();
+    return;
+  }
+  if (viewElement) {
+    showView(viewElement.dataset.view);
+    return;
+  }
+  if (!actionElement) return;
+  const action = actionElement.dataset.action;
+  if (action === "toggle-tree") {
+    event.stopPropagation();
+    const id = actionElement.dataset.nodeId;
+    if (state.expanded.has(id)) state.expanded.delete(id);
+    else state.expanded.add(id);
+    renderTree();
+    return;
+  }
+  if (action === "select-node" || action === "search-node") {
+    selectNode(actionElement.dataset.nodeId);
+    return;
+  }
+  if (action === "home" || action === "retry-boot") {
+    if (action === "retry-boot") refresh(false).catch(renderFatal);
+    else showView("knowledge");
+    return;
+  }
+  if (action === "import") {
+    fileInput.click();
+    return;
+  }
+  if (action === "open-kp" || action === "search-kp") {
+    openKnowledgeDetail(actionElement.dataset.kpId);
+    return;
+  }
+  if (action === "open-node") {
+    closeModal();
+    selectNode(actionElement.dataset.nodeId);
+    return;
+  }
+  if (action === "open-source" || action === "search-source") {
+    openSourceDetail(actionElement.dataset.sourceId);
+    return;
+  }
+  if (action === "show-answer") {
+    state.showReviewAnswer = true;
+    renderReview();
+    return;
+  }
+  if (action === "rate-review") {
+    rateReview(actionElement.dataset.rating);
+    return;
+  }
+  if (action === "ask-organize") {
+    agentInput.value = "整理收件箱到当前节点";
+    state.agentOpen = true;
+    applyPanelState();
+    document.getElementById("agentForm").requestSubmit();
+    return;
+  }
+  if (action === "open-preview") {
+    openPreview(actionElement.dataset.previewId);
+    return;
+  }
+  if (action === "remove-preview") {
+    removePreview(actionElement.dataset.previewId);
+    return;
+  }
+  if (action === "status") {
+    openStatus();
+    return;
+  }
+  if (action === "close-modal") {
+    if (event.target === actionElement || event.target.closest(".icon-button, .button.ghost, .button")) closeModal();
+    else closeModal();
+    return;
+  }
+  if (action === "commit-preview") {
+    commitPreview(actionElement.dataset.previewId);
+    return;
+  }
+  if (action === "apply-agent") {
+    openApplyConfirmation();
+    return;
+  }
+  if (action === "commit-all") {
+    commitAllPreviews();
+    return;
+  }
+  if (action === "open-reset") {
+    openResetConfirmation();
+    return;
+  }
+  if (action === "reset-demo") {
+    resetDemo();
+  }
+}
+
+function handleKeydown(event) {
+  if (event.key === "Escape") {
+    if (modalRoot.innerHTML) closeModal();
+    searchResults.hidden = true;
+  }
+  if (event.ctrlKey && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    searchInput.focus();
+    searchInput.select();
+  }
+  if (state.view === "review" && !modalRoot.innerHTML && event.code === "Space") {
+    const tag = document.activeElement?.tagName;
+    if (tag !== "INPUT" && tag !== "TEXTAREA") {
+      event.preventDefault();
+      if (state.showReviewAnswer) {
+        contentRoot.querySelector("[data-action='rate-review']")?.focus();
+      } else {
+        state.showReviewAnswer = true;
+        renderReview();
+      }
+    }
+  }
+}
+
+function handleTreeKeydown(event) {
+  const row = event.target.closest(".tree-row");
+  if (!row) return;
+  const visibleRows = [...treeRoot.querySelectorAll(".tree-row")];
+  const index = visibleRows.indexOf(row);
+  if (event.key === "ArrowDown") {
+    event.preventDefault();
+    visibleRows[Math.min(index + 1, visibleRows.length - 1)]?.focus();
+  } else if (event.key === "ArrowUp") {
+    event.preventDefault();
+    visibleRows[Math.max(index - 1, 0)]?.focus();
+  } else if (event.key === "ArrowRight") {
+    event.preventDefault();
+    const id = row.dataset.nodeId;
+    if (childrenOf(id).length && !state.expanded.has(id)) {
+      state.expanded.add(id);
+      renderTree();
+      treeRoot.querySelector(`[data-node-id="${CSS.escape(id)}"].tree-row`)?.focus();
+    }
+  } else if (event.key === "ArrowLeft") {
+    event.preventDefault();
+    const id = row.dataset.nodeId;
+    if (state.expanded.has(id)) {
+      state.expanded.delete(id);
+      renderTree();
+      treeRoot.querySelector(`[data-node-id="${CSS.escape(id)}"].tree-row`)?.focus();
+    } else {
+      const parent = nodeById(id)?.parentId;
+      if (parent) selectNode(parent);
+    }
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    selectNode(row.dataset.nodeId);
+  }
+}
+
+function showView(view) {
+  state.view = view;
+  state.showReviewAnswer = false;
+  state.contentTab = "knowledge";
+  searchResults.hidden = true;
+  renderContent();
+  document.getElementById("contentPane").scrollTop = 0;
+}
+
+function selectNode(nodeId) {
+  if (!nodeById(nodeId)) return;
+  state.selectedNodeId = nodeId;
+  state.view = "knowledge";
+  state.contentTab = "knowledge";
+  ancestorsOf(nodeId).forEach((node) => state.expanded.add(node.id));
+  searchResults.hidden = true;
+  renderAll();
+  document.getElementById("contentPane").scrollTop = 0;
+}
+
+async function handleFiles(fileList) {
+  const files = [...(fileList || [])];
+  if (!files.length) return;
+  for (const file of files) {
+    if (file.size > 30 * 1024 * 1024) {
+      showToast(`${file.name} 超过 30 MB，已跳过`, "error");
+      continue;
+    }
+    showToast(`正在本地解析 ${file.name}…`);
+    try {
+      const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+      const preview = await invoke("parse_file", {
+        request: {
+          name: file.name,
+          bytes,
+          contentType: file.type || null,
+          sourceKind: "LocalFile",
+        },
+      });
+      await refresh(true);
+      state.view = "inbox";
+      renderContent();
+      openPreview(preview.id);
+      showToast(`《${preview.title}》解析完成`, "success");
+    } catch (error) {
+      showToast(formatError(error), "error");
+    }
+  }
+}
+
+async function removePreview(previewId) {
+  try {
+    state.data = await invoke("dismiss_preview", { previewId });
+    renderAll();
+    showToast("已从收件箱移除");
+  } catch (error) {
+    showToast(formatError(error), "error");
+  }
+}
+
+function openPreview(previewId) {
+  const preview = state.data.previews.find((item) => item.id === previewId);
+  if (!preview) return;
+  const options = state.data.nodes
+    .map(
+      (node) =>
+        `<option value="${escapeHtml(node.id)}" ${node.id === state.selectedNodeId ? "selected" : ""}>${"　".repeat(Math.max(0, node.depth - 1))}${escapeHtml(node.title)}</option>`,
+    )
+    .join("");
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop">
+      <section class="modal" role="dialog" aria-modal="true" aria-labelledby="previewTitle">
+        <header class="modal-head">
+          <div>
+            <h2 id="previewTitle">${escapeHtml(preview.title)}</h2>
+            <p>${escapeHtml(preview.fileName)} · 本地解析结果，确认后才会写入知识树</p>
+          </div>
+          <button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
+        </header>
+        <div class="modal-body">
+          <div class="preview-meta">
+            <span class="chip">${escapeHtml(preview.format)}</span>
+            <span class="chip success">置信度 ${preview.confidence}%</span>
+            <span class="chip">${preview.blockCount} 个正文块</span>
+            <span class="chip">${preview.charCount.toLocaleString()} 字符</span>
+            <span class="chip">${escapeHtml(preview.language)}</span>
+          </div>
+          <div class="block-preview">
+            ${preview.blocks.map((block) => `<p>${escapeHtml(truncate(block, 220))}</p>`).join("")}
+          </div>
+          ${
+            preview.warnings.length
+              ? `<div class="gap-banner"><span>${icon("alert-circle")}</span><div><strong>解析提示</strong><p>${preview.warnings.map(escapeHtml).join(" · ")}</p></div></div>`
+              : ""
+          }
+          <div class="section-bar" style="margin-top:0">
+            <div>
+              <h2>候选知识点</h2>
+              <p>${preview.candidates.length} 条本地规则抽取结果，可逐条选择</p>
+            </div>
+          </div>
+          <div class="candidate-list">
+            ${
+              preview.candidates.length
+                ? preview.candidates
+                    .map(
+                      (candidate) => `
+                        <label class="candidate-item">
+                          <input type="checkbox" name="candidate" value="${escapeHtml(candidate.id)}" checked>
+                          <span>
+                            <strong>${typeMeta(candidate.kpType).label} · ${escapeHtml(candidate.canonicalName)}</strong>
+                            <p>${escapeHtml(candidate.definition)}</p>
+                          </span>
+                        </label>
+                      `,
+                    )
+                    .join("")
+                : `<div class="tree-empty">未识别出候选知识点。来源仍可单独入库，供以后重新整理。</div>`
+            }
+          </div>
+          <div class="form-field">
+            <label for="previewNode">挂载到节点</label>
+            <select id="previewNode">${options}</select>
+          </div>
+        </div>
+        <footer class="modal-actions">
+          <button class="button ghost" type="button" data-action="close-modal">稍后处理</button>
+          <button class="button primary" type="button" data-action="commit-preview" data-preview-id="${escapeHtml(preview.id)}">${icon("check")}确认入库</button>
+        </footer>
+      </section>
+    </div>
+  `;
+}
+
+async function commitPreview(previewId) {
+  const modal = modalRoot.querySelector(".modal");
+  if (!modal) return;
+  const nodeId = modal.querySelector("#previewNode").value;
+  const candidateIds = [...modal.querySelectorAll('input[name="candidate"]:checked')].map((input) => input.value);
+  if (!candidateIds.length) {
+    showToast("请至少选择一个候选知识点；若只保存来源，可先取消整个预览", "error");
+    return;
+  }
+  const button = modal.querySelector("[data-action='commit-preview']");
+  button.disabled = true;
+  button.textContent = "正在入库…";
+  try {
+    state.data = await invoke("commit_preview", {
+      request: { previewId, nodeId, candidateIds },
+    });
+    state.selectedNodeId = nodeId;
+    state.view = "knowledge";
+    closeModal();
+    renderAll();
+    document.getElementById("contentPane").scrollTop = 0;
+    showToast(`已入库 ${candidateIds.length} 个知识点`, "success");
+  } catch (error) {
+    button.disabled = false;
+    button.textContent = "确认入库";
+    showToast(formatError(error), "error");
+  }
+}
+
+function openKnowledgeDetail(kpId) {
+  const kp = kpById(kpId);
+  if (!kp) return;
+  const type = typeMeta(kp.kpType);
+  const source = sourceForKnowledge(kp);
+  const node = nodeById(kp.nodeId);
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop">
+      <section class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
+        <header class="modal-head">
+          <div>
+            <div class="detail-type">${type.symbol} ${type.label} · ${difficultyLabel(kp.difficulty)}</div>
+            <h2 id="detailTitle" class="detail-title">${escapeHtml(kp.canonicalName)}</h2>
+            <p>${escapeHtml(node?.title || "未挂载")} · ${escapeHtml(source?.title || "本地知识")}</p>
+          </div>
+          <button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
+        </header>
+        <div class="modal-body">
+          <p>${escapeHtml(kp.definition)}</p>
+          <blockquote class="quote-block">
+            <div class="metric-label">${icon("quote", 12)} 原文引用</div>
+            <p>${escapeHtml(kp.quote)}</p>
+          </blockquote>
+          <div class="detail-grid">
+            <div class="detail-cell"><span>来源</span><strong>${escapeHtml(source?.title || "本地知识")}</strong></div>
+            <div class="detail-cell"><span>来源位置</span><strong>${escapeHtml(source?.location || "本地")}</strong></div>
+            <div class="detail-cell"><span>别名</span><strong>${escapeHtml(kp.aliases?.join("、") || "无")}</strong></div>
+            <div class="detail-cell"><span>标签</span><strong>${escapeHtml(kp.tags?.join("、") || "无")}</strong></div>
+          </div>
+        </div>
+        <footer class="modal-actions">
+          <button class="button" type="button" data-action="close-modal">关闭</button>
+          <button class="button primary" type="button" data-action="open-node" data-node-id="${escapeHtml(kp.nodeId)}">${icon("folder-tree")}查看所在节点</button>
+        </footer>
+      </section>
+    </div>
+  `;
+}
+
+function openSourceDetail(sourceId) {
+  const source = sourceById(sourceId);
+  if (!source) return;
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop">
+      <section class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="sourceTitle">
+        <header class="modal-head">
+          <div>
+            <span class="chip">${escapeHtml(source.format)}</span>
+            <h2 id="sourceTitle" style="margin-top:8px">${escapeHtml(source.title)}</h2>
+            <p>${escapeHtml(source.platform)} · ${escapeHtml(source.author)} · ${escapeHtml(source.addedAt)}</p>
+          </div>
+          <button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
+        </header>
+        <div class="modal-body">
+          <div class="preview-meta">
+            <span class="chip success">解析置信度 ${source.confidence}%</span>
+            <span class="chip">${source.charCount.toLocaleString()} 字符</span>
+          </div>
+          <blockquote class="quote-block">
+            <div class="metric-label">${icon("quote", 12)} 正文摘录</div>
+            <p>${escapeHtml(source.excerpt)}</p>
+          </blockquote>
+          <div class="detail-grid">
+            <div class="detail-cell"><span>原始位置</span><strong>${escapeHtml(source.location)}</strong></div>
+            <div class="detail-cell"><span>来源平台</span><strong>${escapeHtml(source.platform)}</strong></div>
+          </div>
+        </div>
+        <footer class="modal-actions"><button class="button" type="button" data-action="close-modal">关闭</button></footer>
+      </section>
+    </div>
+  `;
+}
+
+async function submitAgent(event) {
+  event.preventDefault();
+  const text = agentInput.value.trim();
+  if (!text || state.agentBusy) return;
+  const selected = selectedNode();
+  if (!selected) return;
+  state.messages.push({ role: "user", text });
+  state.agentBusy = true;
+  agentInput.value = "";
+  agentInput.style.height = "";
+  renderAgentMessages();
+  try {
+    const result = await invoke("run_agent", {
+      request: { goal: text, selectedNodeId: selected.id },
+    });
+    state.messages.push({ role: "assistant", result });
+  } catch (error) {
+    state.messages.push({
+      role: "assistant",
+      result: {
+        summary: `执行失败：${formatError(error)}`,
+        plan: [],
+        steps: [],
+        canApply: false,
+      },
+    });
+  } finally {
+    state.agentBusy = false;
+    renderAgentMessages();
+  }
+}
+
+function openApplyConfirmation() {
+  const candidateCount = state.data.previews.reduce((sum, preview) => sum + preview.candidates.length, 0);
+  const node = selectedNode();
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop">
+      <section class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="applyTitle">
+        <header class="modal-head">
+          <div>
+            <h2 id="applyTitle">确认把收件箱整理到「${escapeHtml(node?.title || "")}」</h2>
+            <p>将写入 ${state.data.previews.length} 个来源与 ${candidateCount} 个候选知识点</p>
+          </div>
+          <button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
+        </header>
+        <div class="modal-body">
+          <div class="gap-banner">
+            <span>${icon("shield")}</span>
+            <div>
+              <strong>本次只做本地挂载</strong>
+              <p>不会调用云模型，也不会执行不可逆的知识点合并。所有写入都保留来源引用，可继续在知识树中检查。</p>
+            </div>
+          </div>
+        </div>
+        <footer class="modal-actions">
+          <button class="button ghost" type="button" data-action="close-modal">先不改</button>
+          <button class="button primary" type="button" data-action="commit-all">${icon("check")}批准并执行</button>
+        </footer>
+      </section>
+    </div>
+  `;
+}
+
+async function commitAllPreviews() {
+  const node = selectedNode();
+  if (!node) return;
+  const button = modalRoot.querySelector("[data-action='commit-all']");
+  if (button) {
+    button.disabled = true;
+    button.textContent = "正在整理…";
+  }
+  try {
+    state.data = await invoke("commit_all_previews", { request: { nodeId: node.id } });
+    state.selectedNodeId = node.id;
+    state.view = "knowledge";
+    closeModal();
+    renderAll();
+    state.messages.push({
+      role: "assistant",
+      initial: true,
+      summary: `整理已完成，内容已挂到「${node.title}」。建议打开来源核对引用，再进行知识点纠错或合并。`,
+    });
+    renderAgentMessages();
+    showToast("收件箱整理完成", "success");
+  } catch (error) {
+    if (button) {
+      button.disabled = false;
+      button.textContent = "批准并执行";
+    }
+    showToast(formatError(error), "error");
+  }
+}
+
+async function rateReview(rating) {
+  const review = state.data.reviews.find((item) => item.due);
+  if (!review) return;
+  try {
+    state.data = await invoke("rate_review", {
+      request: { kpId: review.kpId, rating },
+    });
+    state.showReviewAnswer = false;
+    renderAll();
+    showToast("复习记录已保存", "success");
+  } catch (error) {
+    showToast(formatError(error), "error");
+  }
+}
+
+function openStatus() {
+  const service = state.data.service;
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop">
+      <section class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="statusTitle">
+        <header class="modal-head">
+          <div>
+            <h2 id="statusTitle">连接与运行状态</h2>
+            <p>桌面端 v${escapeHtml(service.version)} · 数据仅保存在本机</p>
+          </div>
+          <button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
+        </header>
+        <div class="modal-body">
+          <div class="status-list">
+            <div class="status-item">
+              <span class="status-item-icon">${icon("check-circle")}</span>
+              <div><strong>Rust 解析器</strong><span>HTML / Markdown / PDF / DOCX 已接通</span></div>
+            </div>
+            <div class="status-item">
+              <span class="status-item-icon">${icon("database")}</span>
+              <div><strong>本地数据</strong><span>知识树、来源、预览与复习记录已持久化</span></div>
+            </div>
+            <div class="status-item">
+              <span class="status-item-icon">${icon("git-branch")}</span>
+              <div><strong>Agent 状态机</strong><span>计划、工具轨迹和确认门禁已接入</span></div>
+            </div>
+            <div class="status-item offline">
+              <span class="status-item-icon">${icon("alert-circle")}</span>
+              <div><strong>WorkBuddy 云桥</strong><span>尚未配置，语义抽取质量与云端合并能力待接通</span></div>
+            </div>
+          </div>
+          <p class="source-excerpt" style="margin-top:14px">${escapeHtml(service.message)}</p>
+        </div>
+        <footer class="modal-actions">
+          <button class="button ghost" type="button" data-action="open-reset">重置演示数据</button>
+          <button class="button primary" type="button" data-action="close-modal">知道了</button>
+        </footer>
+      </section>
+    </div>
+  `;
+}
+
+function openResetConfirmation() {
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop">
+      <section class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="resetTitle">
+        <header class="modal-head">
+          <div>
+            <h2 id="resetTitle">重置全部本地演示数据？</h2>
+            <p>导入的来源、知识点、预览与复习记录都会被删除</p>
+          </div>
+        </header>
+        <div class="modal-body">
+          <div class="gap-banner">
+            <span>${icon("alert-circle")}</span>
+            <div><strong>这个操作不可撤销</strong><p>只影响星际学伴桌面端创建的本地测试数据，不会改动仓库 fixtures。</p></div>
+          </div>
+        </div>
+        <footer class="modal-actions">
+          <button class="button" type="button" data-action="close-modal">取消</button>
+          <button class="button danger" type="button" data-action="reset-demo">确认重置</button>
+        </footer>
+      </section>
+    </div>
+  `;
+}
+
+async function resetDemo() {
+  try {
+    state.data = await invoke("reset_demo");
+    state.selectedNodeId = state.data.selectedNodeId;
+    state.view = "knowledge";
+    closeModal();
+    renderAll();
+    showToast("演示数据已恢复", "success");
+  } catch (error) {
+    showToast(formatError(error), "error");
+  }
+}
+
+function closeModal() {
+  modalRoot.innerHTML = "";
+}
+
+function showToast(message, type = "") {
+  const root = document.getElementById("toastRoot");
+  const toast = document.createElement("div");
+  toast.className = `toast ${type}`;
+  const iconName = type === "error" ? "alert-circle" : type === "success" ? "check-circle" : "info";
+  toast.innerHTML = `${icon(iconName, 16)}<span>${escapeHtml(message)}</span>`;
+  root.appendChild(toast);
+  window.setTimeout(() => {
+    toast.style.opacity = "0";
+    window.setTimeout(() => toast.remove(), 180);
+  }, type === "error" ? 4800 : 2800);
+}
+
+function formatError(error) {
+  if (typeof error === "string") return error;
+  if (error?.message) return error.message;
+  return "操作失败，请稍后重试";
+}
+
+boot();

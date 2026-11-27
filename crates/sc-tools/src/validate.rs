@@ -134,3 +134,11 @@ pub fn validate_image_understand(args: &ImageUnderstandArgs<'_>) -> Result<(), T
     }
     Ok(())
 }
+/// 把从 URL 推导出的文件名截到 `FORMAT_HINT_MAX_CHARS`（按字符），空串视为无提示。
+pub(crate) fn clamp_format_hint(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.chars().take(FORMAT_HINT_MAX_CHARS).collect())
+}
