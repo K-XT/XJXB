@@ -553,9 +553,12 @@ function renderKnowledge() {
         <h2>${state.contentTab === "knowledge" ? "相关知识点" : "来源记录"}</h2>
         <p>${state.contentTab === "knowledge" ? "从当前节点及子分支汇总" : "每次采集都保留原始位置与引用"}</p>
       </div>
-      <div class="segmented" role="tablist" aria-label="内容视图">
-        <button class="${state.contentTab === "knowledge" ? "active" : ""}" type="button" data-content-tab="knowledge" role="tab" aria-selected="${state.contentTab === "knowledge"}">知识点</button>
-        <button class="${state.contentTab === "sources" ? "active" : ""}" type="button" data-content-tab="sources" role="tab" aria-selected="${state.contentTab === "sources"}">来源</button>
+      <div class="section-actions">
+        <button class="button" type="button" data-action="create-kp">${icon("plus")}新建知识点</button>
+        <div class="segmented" role="tablist" aria-label="内容视图">
+          <button class="${state.contentTab === "knowledge" ? "active" : ""}" type="button" data-content-tab="knowledge" role="tab" aria-selected="${state.contentTab === "knowledge"}">知识点</button>
+          <button class="${state.contentTab === "sources" ? "active" : ""}" type="button" data-content-tab="sources" role="tab" aria-selected="${state.contentTab === "sources"}">来源</button>
+        </div>
       </div>
     </div>
     ${state.contentTab === "knowledge" ? renderKnowledgeCards(allKnowledge) : renderSourceCards(sources)}
@@ -990,7 +993,15 @@ function handleDelegatedClick(event) {
     return;
   }
   if (action === "import") {
-    fileInput.click();
+    openNativeImport();
+    return;
+  }
+  if (action === "create-kp") {
+    openCreateKnowledgePoint();
+    return;
+  }
+  if (action === "save-kp") {
+    saveKnowledgePoint();
     return;
   }
   if (action === "open-kp" || action === "search-kp") {
@@ -1533,6 +1544,130 @@ function selectNode(nodeId) {
   searchResults.hidden = true;
   renderAll();
   document.getElementById("contentPane").scrollTop = 0;
+}
+
+async function openNativeImport() {
+  try {
+    const response = await invoke("pick_files_and_parse");
+    if (response.errors?.length) {
+      response.errors.slice(0, 3).forEach((error) => showToast(error, "error"));
+    }
+    if (!response.previews?.length) return;
+    await refresh(true);
+    state.view = "inbox";
+    renderContent();
+    openPreview(response.previews.at(-1).id);
+    showToast(
+      response.previews.length === 1
+        ? `《${response.previews[0].title}》分析完成`
+        : `已分析 ${response.previews.length} 个文件`,
+      "success",
+    );
+  } catch (error) {
+    showToast(`原生文件选择失败：${formatError(error)}`, "error");
+    fileInput.click();
+  }
+}
+
+function openCreateKnowledgePoint() {
+  const node = selectedNode();
+  if (!node) return;
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop">
+      <section class="modal" role="dialog" aria-modal="true" aria-labelledby="createKpTitle">
+        <header class="modal-head">
+          <div>
+            <h2 id="createKpTitle">新建知识点</h2>
+            <p>挂载到「${escapeHtml(node.title)}」，创建后会进入复习队列</p>
+          </div>
+          <button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
+        </header>
+        <div class="modal-body">
+          <div class="detail-grid">
+            <div class="form-field">
+              <label for="kpName">知识点名称</label>
+              <input id="kpName" type="text" maxlength="200" placeholder="例如：留存曲线">
+            </div>
+            <div class="form-field">
+              <label for="kpType">类型</label>
+              <select id="kpType">
+                <option value="Concept">概念</option>
+                <option value="Method">方法</option>
+                <option value="Case">案例</option>
+                <option value="Tool">工具</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="kpDefinition">定义</label>
+            <textarea id="kpDefinition" maxlength="4000" placeholder="用自己的语言写清这个概念、方法或案例。"></textarea>
+          </div>
+          <div class="detail-grid">
+            <div class="form-field">
+              <label for="kpDifficulty">难度</label>
+              <select id="kpDifficulty">
+                <option value="1">入门</option>
+                <option value="2">基础</option>
+                <option value="3" selected>进阶</option>
+                <option value="4">高级</option>
+                <option value="5">专家</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="kpTags">标签（逗号分隔）</label>
+              <input id="kpTags" type="text" maxlength="400" placeholder="增长, 数据分析">
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="kpQuote">原文引用或依据（可选）</label>
+            <textarea id="kpQuote" maxlength="2000" placeholder="留空时使用上面的定义作为来源依据。"></textarea>
+          </div>
+        </div>
+        <footer class="modal-actions">
+          <button class="button" type="button" data-action="close-modal">取消</button>
+          <button class="button primary" type="button" data-action="save-kp">${icon("check")}创建知识点</button>
+        </footer>
+      </section>
+    </div>
+  `;
+  document.getElementById("kpName").focus();
+}
+
+async function saveKnowledgePoint() {
+  const node = selectedNode();
+  if (!node) return;
+  const canonicalName = document.getElementById("kpName")?.value.trim() || "";
+  const definition = document.getElementById("kpDefinition")?.value.trim() || "";
+  if (!canonicalName || !definition) {
+    showToast("请填写知识点名称和定义", "error");
+    return;
+  }
+  const tags = (document.getElementById("kpTags")?.value || "")
+    .split(/[,，]/)
+    .map((tag) => tag.trim())
+    .filter(Boolean);
+  const button = modalRoot.querySelector("[data-action='save-kp']");
+  button.disabled = true;
+  try {
+    state.data = await invoke("create_knowledge_point", {
+      request: {
+        nodeId: node.id,
+        canonicalName,
+        definition,
+        kpType: document.getElementById("kpType").value,
+        difficulty: Number(document.getElementById("kpDifficulty").value),
+        tags,
+        quote: document.getElementById("kpQuote")?.value.trim() || null,
+      },
+    });
+    state.selectedNodeId = node.id;
+    closeModal();
+    renderAll();
+    showToast("知识点已创建并加入复习队列", "success");
+  } catch (error) {
+    button.disabled = false;
+    showToast(formatError(error), "error");
+  }
 }
 
 async function handleFiles(fileList) {

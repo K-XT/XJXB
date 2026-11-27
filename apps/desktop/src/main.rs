@@ -9,9 +9,10 @@ use std::path::PathBuf;
 use tauri::Manager;
 
 use crate::commands::{
-    AppState, bootstrap, commit_all_previews, commit_preview, create_node, data_path_for,
-    delete_node, dismiss_preview, export_tree, ingest_poll, ingest_status, move_node, parse_file,
-    rate_review, rename_node, reset_data, restart_ingest, run_agent, scan_gaps,
+    AppState, bootstrap, commit_all_previews, commit_preview, create_knowledge_point, create_node,
+    data_path_for, delete_node, dismiss_preview, export_tree, ingest_poll, ingest_status,
+    move_node, parse_file, pick_files_and_parse, rate_review, rename_node, reset_data,
+    restart_ingest, run_agent, scan_gaps,
 };
 
 fn demo_dir_from_args() -> Option<PathBuf> {
@@ -32,6 +33,7 @@ fn demo_dir_from_args() -> Option<PathBuf> {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let app_data_dir = app
                 .path()
@@ -53,9 +55,11 @@ fn main() {
             ingest_status,
             restart_ingest,
             ingest_poll,
+            pick_files_and_parse,
             scan_gaps,
             export_tree,
             create_node,
+            create_knowledge_point,
             rename_node,
             move_node,
             delete_node,

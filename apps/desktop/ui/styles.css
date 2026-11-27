@@ -922,6 +922,18 @@ svg {
   background: var(--bg-inset);
 }
 
+.section-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.section-actions .button {
+  height: 32px;
+  padding: 0 11px;
+  font-size: 10px;
+}
+
 .segmented button {
   min-width: 64px;
   height: 28px;

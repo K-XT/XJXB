@@ -10,7 +10,8 @@ use sc_ingest::{
     bootstrap as ingest_bootstrap,
 };
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, State};
+use tauri_plugin_dialog::DialogExt;
 
 use crate::agent_demo::run_local_agent;
 use crate::model::{
@@ -91,6 +92,13 @@ pub struct ExportDocument {
     pub content: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickParseResponse {
+    pub previews: Vec<PreviewRecord>,
+    pub errors: Vec<String>,
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateNodeRequest {
@@ -116,6 +124,18 @@ pub struct MoveNodeRequest {
 #[serde(rename_all = "camelCase")]
 pub struct DeleteNodeRequest {
     pub node_id: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateKnowledgePointRequest {
+    pub node_id: String,
+    pub canonical_name: String,
+    pub definition: String,
+    pub kp_type: String,
+    pub difficulty: u8,
+    pub tags: Vec<String>,
+    pub quote: Option<String>,
 }
 
 impl AppState {
@@ -286,6 +306,62 @@ pub async fn parse_file(
     let data = state.lock()?;
     state.save(&data)?;
     Ok(preview)
+}
+
+#[tauri::command]
+pub async fn pick_files_and_parse(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<PickParseResponse, String> {
+    let dialog_app = app.clone();
+    let paths = tauri::async_runtime::spawn_blocking(move || {
+        dialog_app
+            .dialog()
+            .file()
+            .set_title("选择要分析的文件")
+            .add_filter(
+                "支持的文件",
+                &["html", "htm", "md", "markdown", "txt", "pdf", "docx"],
+            )
+            .blocking_pick_files()
+    })
+    .await
+    .map_err(|error| format!("文件选择器异常结束：{error}"))?
+    .unwrap_or_default();
+    if paths.is_empty() {
+        return Ok(PickParseResponse {
+            previews: Vec::new(),
+            errors: Vec::new(),
+        });
+    }
+    let parsed = tauri::async_runtime::spawn_blocking(move || {
+        let mut errors = Vec::new();
+        let mut local_paths = Vec::new();
+        for path in paths {
+            match path.into_path() {
+                Ok(path) => local_paths.push(path),
+                Err(error) => {
+                    errors.push(format!("无法读取文件路径：{error}"));
+                }
+            }
+        }
+        parse_local_paths(local_paths, errors)
+    })
+    .await
+    .map_err(|error| format!("文件分析任务异常结束：{error}"))?;
+    if !parsed.previews.is_empty() {
+        let mut data = state.lock()?;
+        for preview in &parsed.previews {
+            data.previews.push(preview.clone());
+            data.operations.push(format!(
+                "解析《{}》：{} 个候选知识点",
+                preview.title,
+                preview.candidates.len()
+            ));
+        }
+        state.save(&data)?;
+    }
+    Ok(parsed)
 }
 
 #[tauri::command]
@@ -698,6 +774,87 @@ pub fn delete_node(
 }
 
 #[tauri::command]
+pub fn create_knowledge_point(
+    state: State<'_, AppState>,
+    request: CreateKnowledgePointRequest,
+) -> Result<AppSnapshot, String> {
+    let mut data = state.lock()?;
+    if !data.nodes.iter().any(|node| node.id == request.node_id) {
+        return Err("目标知识树节点不存在".to_owned());
+    }
+    let name = request.canonical_name.trim();
+    let definition = request.definition.trim();
+    if name.is_empty() || name.chars().count() > 200 {
+        return Err("知识点名称必须为 1–200 个字符".to_owned());
+    }
+    if definition.is_empty() || definition.chars().count() > 4_000 {
+        return Err("知识点定义必须为 1–4000 个字符".to_owned());
+    }
+    if !(1..=5).contains(&request.difficulty) {
+        return Err("难度必须在 1–5 之间".to_owned());
+    }
+    let kp_type = sc_core::knowledge::KpType::parse(&request.kp_type)
+        .map_err(|_| "知识点类型不合法".to_owned())?;
+    let mut tags = request
+        .tags
+        .into_iter()
+        .map(|tag| tag.trim().to_owned())
+        .filter(|tag| !tag.is_empty())
+        .collect::<Vec<_>>();
+    tags.sort();
+    tags.dedup();
+    if tags.len() > 20 || tags.iter().any(|tag| tag.chars().count() > 50) {
+        return Err("标签最多 20 个，每个不超过 50 个字符".to_owned());
+    }
+    let quote = request
+        .quote
+        .as_deref()
+        .map(str::trim)
+        .filter(|quote| !quote.is_empty())
+        .unwrap_or(definition);
+    let quote = truncate_text(quote, 2_000);
+    let source_id = new_id("source");
+    let kp_id = new_id("kp");
+    let source = SourceRecord {
+        id: source_id.clone(),
+        title: format!("手动创建 · {name}"),
+        platform: "手动创建".to_owned(),
+        format: "手动".to_owned(),
+        author: "本地用户".to_owned(),
+        added_at: "刚刚".to_owned(),
+        confidence: 100,
+        char_count: definition.chars().count(),
+        excerpt: truncate_text(definition, 280),
+        location: format!("manual://{source_id}"),
+    };
+    data.sources.push(source);
+    data.knowledge_points.push(KnowledgePointRecord {
+        id: kp_id.clone(),
+        node_id: request.node_id.clone(),
+        source_id,
+        canonical_name: name.to_owned(),
+        definition: definition.to_owned(),
+        kp_type: kp_type.as_str().to_owned(),
+        difficulty: request.difficulty,
+        quote,
+        tags,
+        aliases: Vec::new(),
+        status: "stable".to_owned(),
+    });
+    data.reviews.push(ReviewRecord {
+        kp_id,
+        interval_days: 1,
+        reviews: 0,
+        due: true,
+        last_rating: String::new(),
+        memory: crate::model::ReviewMemoryRecord::default(),
+    });
+    data.operations.push(format!("手动创建知识点「{name}」"));
+    state.save(&data)?;
+    Ok(snapshot(&data, Some(request.node_id)))
+}
+
+#[tauri::command]
 pub fn ingest_status(state: State<'_, AppState>) -> Result<IngestStatus, String> {
     state.ingest_status()
 }
@@ -829,6 +986,13 @@ fn validate_title(title: &str) -> Result<(), String> {
         return Err("节点标题不能超过 200 个字符".to_owned());
     }
     Ok(())
+}
+
+fn truncate_text(value: &str, max_chars: usize) -> String {
+    if value.chars().count() <= max_chars {
+        return value.to_owned();
+    }
+    value.chars().take(max_chars).collect()
 }
 
 fn validate_node_title(
@@ -1009,6 +1173,54 @@ fn browser_file_name(url: &str) -> String {
     }
 }
 
+fn content_type_for_path(path: &Path) -> Option<String> {
+    match path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "html" | "htm" => Some("text/html".to_owned()),
+        "md" | "markdown" | "txt" => Some("text/markdown".to_owned()),
+        "pdf" => Some("application/pdf".to_owned()),
+        "docx" => Some(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document".to_owned(),
+        ),
+        _ => None,
+    }
+}
+
+fn parse_local_paths(paths: Vec<PathBuf>, mut errors: Vec<String>) -> PickParseResponse {
+    let mut previews = Vec::new();
+    for path in paths {
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("unnamed")
+            .to_owned();
+        match fs::read(&path) {
+            Ok(bytes) if bytes.len() > 30 * 1024 * 1024 => {
+                errors.push(format!("{name} 超过 30 MB"));
+            }
+            Ok(bytes) => {
+                let request = ParseFileRequest {
+                    name,
+                    bytes,
+                    content_type: content_type_for_path(&path),
+                    source_kind: Some("LocalFile".to_owned()),
+                };
+                match parse_import(&request) {
+                    Ok(preview) => previews.push(preview),
+                    Err(error) => errors.push(error),
+                }
+            }
+            Err(error) => errors.push(format!("无法读取 {}：{error}", path.display())),
+        }
+    }
+    PickParseResponse { previews, errors }
+}
+
 fn commit_one(
     data: &mut StoreData,
     preview_id: &str,
@@ -1172,5 +1384,19 @@ mod tests {
             gap: false,
         });
         assert!(validate_node_title(&data, "root-personal", "同名", None).is_err());
+    }
+
+    #[test]
+    fn local_path_pipeline_parses_without_webview_bytes() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("fixtures")
+            .join("web")
+            .join("tech_blog.html");
+        let response = parse_local_paths(vec![fixture], Vec::new());
+        assert!(response.errors.is_empty());
+        assert_eq!(response.previews.len(), 1);
+        assert!(!response.previews[0].blocks.is_empty());
     }
 }
