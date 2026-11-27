@@ -74,10 +74,10 @@ test-regress:
 	@echo "未实现：test-regress 将在 T-20 启用（依据 development.md §3 / spec §5.3.1-4）" >&2; exit 1
 
 ui-dev:
-	cargo +stable run -p sc-desktop
+	SC_DESKTOP_DEMO_DIR="$PWD/fixtures" cargo +stable run -p sc-desktop --features demo-fixtures
 
 dev:
-	cargo +stable run -p sc-desktop
+	SC_DESKTOP_DEMO_DIR="$PWD/fixtures" cargo +stable run -p sc-desktop --features demo-fixtures
 
 build:
 	cargo +stable build --release -p sc-desktop

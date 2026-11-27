@@ -2950,6 +2950,7 @@ version = "0.1.0"
 dependencies = [
  "sc-agent",
  "sc-core",
+ "sc-ingest",
  "sc-parser",
  "sc-tools",
  "serde",

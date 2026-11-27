@@ -8,6 +8,7 @@
 pub mod error;
 pub mod id;
 pub mod knowledge;
+pub mod review;
 pub(crate) mod text;
 pub mod tree;
 pub mod ulid;

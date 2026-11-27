@@ -414,12 +414,12 @@ fn state_label(state: AgentState) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::seed_data;
+    use crate::model::empty_data;
 
     #[test]
     fn local_agent_runs_real_runtime_to_completion() {
-        let data = seed_data();
-        match run_local_agent("整理收件箱到当前节点", &data, "fw-io-01-01") {
+        let data = empty_data();
+        match run_local_agent("整理收件箱到当前节点", &data, "root-personal") {
             Ok(result) => {
                 assert_eq!(result.state, "done");
                 assert_eq!(result.plan.len(), 3);

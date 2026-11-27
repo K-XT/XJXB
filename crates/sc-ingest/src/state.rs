@@ -111,7 +111,6 @@ impl ServiceState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         *slot = Some(payload);
-        self.received_count.fetch_add(1, Ordering::SeqCst);
     }
 
     pub(crate) fn take_payload(&self) -> Option<Payload> {
@@ -175,6 +174,6 @@ mod tests {
             })
         );
         assert_eq!(state.take_payload(), None);
-        assert_eq!(state.received_count(), 2);
+        assert_eq!(state.received_count(), 0);
     }
 }

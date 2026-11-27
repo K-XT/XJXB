@@ -26,13 +26,16 @@ const state = {
   treeOpen: true,
   agentOpen: true,
   agentBusy: false,
+  ingest: null,
+  ingestPollBusy: false,
+  ingestTimer: null,
   showReviewAnswer: false,
   messages: [
     {
       role: "assistant",
       initial: true,
       summary:
-        "桌面宿主与 Rust 解析器已经接通。我可以读取本地知识树、检查收件箱、生成执行轨迹；涉及 WorkBuddy 模型的语义合并会明确标为待接入。",
+        "桌面宿主、Rust 解析器和浏览器采集通道已经接通。我可以读取本地知识树、检查收件箱、生成执行轨迹；涉及 WorkBuddy 模型的语义合并会明确标为待接入。",
     },
   ],
 };
@@ -79,6 +82,11 @@ const ICONS = {
   clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
   "git-branch":
     '<circle cx="6" cy="3" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="6" cy="21" r="2"/><path d="M6 5v14M18 8a4 4 0 0 1-4 4H6"/>',
+  "more-horizontal": '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  pencil: '<path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
+  "trash-2": '<path d="M3 6h18M8 6V4h8v2M19 6l-1 15H6L5 6M10 11v5M14 11v5"/>',
+  move: '<path d="M5 9 2 12l3 3M9 5l3-3 3 3M15 19l-3 3-3-3M19 9l3 3-3 3M2 12h20M12 2v20"/>',
 };
 
 function icon(name, size = 18) {
@@ -193,6 +201,8 @@ async function boot() {
   renderLoading();
   try {
     await refresh(false);
+    await refreshIngestStatus();
+    startIngestPolling();
   } catch (error) {
     renderFatal(error);
   }
@@ -265,6 +275,11 @@ function bindEvents() {
   document.addEventListener("click", handleDelegatedClick);
   document.addEventListener("keydown", handleKeydown);
   treeRoot.addEventListener("keydown", handleTreeKeydown);
+  treeRoot.addEventListener("dragstart", handleTreeDragStart);
+  treeRoot.addEventListener("dragover", handleTreeDragOver);
+  treeRoot.addEventListener("dragleave", handleTreeDragLeave);
+  treeRoot.addEventListener("drop", handleTreeDrop);
+  treeRoot.addEventListener("dragend", clearTreeDragState);
   bindDragAndDrop();
 }
 
@@ -337,6 +352,7 @@ function renderFatal(error) {
 
 function renderAll() {
   if (!state.data) return;
+  document.getElementById("serviceMode").textContent = state.data.service.mode;
   document.getElementById("dueBadge").textContent = String(state.data.stats.dueCount);
   document.getElementById("inboxBadge").textContent = String(state.data.stats.inboxCount);
   document.getElementById("sourceCount").textContent = String(state.data.stats.sourceCount);
@@ -345,6 +361,53 @@ function renderAll() {
   renderContent();
   renderAgentMessages();
   applyPanelState();
+}
+
+async function refreshIngestStatus() {
+  try {
+    state.ingest = await invoke("ingest_status");
+  } catch (error) {
+    state.ingest = {
+      running: false,
+      ready: false,
+      tokenActive: false,
+      received: 0,
+      lastError: formatError(error),
+    };
+  }
+}
+
+function startIngestPolling() {
+  if (state.ingestTimer) window.clearInterval(state.ingestTimer);
+  state.ingestTimer = window.setInterval(pollIngest, 1400);
+}
+
+async function pollIngest() {
+  if (state.ingestPollBusy || !state.data) return;
+  state.ingestPollBusy = true;
+  try {
+    const response = await invoke("ingest_poll");
+    state.ingest = response.status;
+    if (response.error) {
+      showToast(response.error, "error");
+    }
+    if ((response.error || response.preview) && document.querySelector("#statusTitle")) {
+      openStatus();
+    }
+    if (response.preview) {
+      state.data = response.snapshot;
+      renderAll();
+      const preview = response.preview;
+      showToast(`已从浏览器收录《${preview.title}》`, "success");
+      if (document.hasFocus() && !modalRoot.innerHTML) {
+        openPreview(preview.id);
+      }
+    }
+  } catch (error) {
+    showToast(formatError(error), "error");
+  } finally {
+    state.ingestPollBusy = false;
+  }
 }
 
 function renderTree() {
@@ -397,7 +460,7 @@ function renderTreeNode(node, depth, validIds) {
     <div class="tree-node" role="none">
       <div class="tree-row ${selected ? "selected" : ""}" style="--depth:${depth}" role="treeitem"
         tabindex="${selected ? "0" : "-1"}" aria-selected="${selected}" aria-expanded="${hasChildren ? expanded : "false"}"
-        data-action="select-node" data-node-id="${escapeHtml(node.id)}">
+        data-action="select-node" data-node-id="${escapeHtml(node.id)}" draggable="${node.parentId ? "true" : "false"}">
         ${arrow}
         ${node.gap ? '<span class="gap-dot" title="知识缺口"></span>' : ""}
         <span class="tree-title">${escapeHtml(node.title)}</span>
@@ -456,6 +519,9 @@ function renderKnowledge() {
       </div>
       <div class="header-actions">
         <button class="button" type="button" data-action="import">${icon("inbox")}采集</button>
+        <button class="button" type="button" data-action="export">${icon("download")}导出</button>
+        <button class="icon-button" type="button" data-action="scan-gaps" aria-label="扫描知识缺口" title="扫描知识缺口">${icon("alert-circle")}</button>
+        <button class="icon-button" type="button" data-action="node-menu" aria-label="管理当前节点" title="管理当前节点">${icon("more-horizontal")}</button>
         <button class="button primary" type="button" data-action="ask-organize">${icon("sparkles")}开始整理</button>
       </div>
     </header>
@@ -956,6 +1022,51 @@ function handleDelegatedClick(event) {
     document.getElementById("agentForm").requestSubmit();
     return;
   }
+  if (action === "export") {
+    openExportDialog();
+    return;
+  }
+  if (action === "export-format") {
+    downloadExport(actionElement.dataset.format);
+    return;
+  }
+  if (action === "scan-gaps") {
+    scanGaps();
+    return;
+  }
+  if (action === "gap-open-node") {
+    closeModal();
+    selectNode(actionElement.dataset.nodeId);
+    return;
+  }
+  if (action === "node-menu") {
+    openNodeMenu();
+    return;
+  }
+  if (action === "create-node" || action === "rename-node") {
+    openNodeEditor(action);
+    return;
+  }
+  if (action === "save-node-editor") {
+    saveNodeEditor(actionElement.dataset.mode);
+    return;
+  }
+  if (action === "move-node-prompt") {
+    openMoveNodeDialog();
+    return;
+  }
+  if (action === "move-node-submit") {
+    submitMoveNode();
+    return;
+  }
+  if (action === "delete-node-prompt") {
+    openDeleteNodeConfirmation();
+    return;
+  }
+  if (action === "delete-node-confirm") {
+    deleteCurrentNode();
+    return;
+  }
   if (action === "open-preview") {
     openPreview(actionElement.dataset.previewId);
     return;
@@ -989,8 +1100,15 @@ function handleDelegatedClick(event) {
     openResetConfirmation();
     return;
   }
-  if (action === "reset-demo") {
-    resetDemo();
+  if (action === "reset-data") {
+    resetData();
+  }
+  if (action === "copy-ingest") {
+    copyIngestValue(actionElement.dataset.copyValue || "");
+    return;
+  }
+  if (action === "restart-ingest") {
+    restartIngest();
   }
 }
 
@@ -1051,6 +1169,349 @@ function handleTreeKeydown(event) {
   } else if (event.key === "Enter") {
     event.preventDefault();
     selectNode(row.dataset.nodeId);
+  }
+}
+
+function handleTreeDragStart(event) {
+  const row = event.target.closest(".tree-row[draggable='true']");
+  if (!row) return;
+  state.draggingNodeId = row.dataset.nodeId;
+  event.dataTransfer.effectAllowed = "move";
+  event.dataTransfer.setData("text/plain", row.dataset.nodeId);
+}
+
+function handleTreeDragOver(event) {
+  if (!state.draggingNodeId) return;
+  const row = event.target.closest(".tree-row");
+  if (!row || row.dataset.nodeId === state.draggingNodeId) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = "move";
+  treeRoot.querySelectorAll(".tree-row.drag-over").forEach((item) => item.classList.remove("drag-over"));
+  row.classList.add("drag-over");
+}
+
+function handleTreeDragLeave(event) {
+  const row = event.target.closest(".tree-row");
+  if (row) row.classList.remove("drag-over");
+}
+
+async function handleTreeDrop(event) {
+  const row = event.target.closest(".tree-row");
+  if (!row || !state.draggingNodeId) return;
+  event.preventDefault();
+  const nodeId = state.draggingNodeId;
+  const parentId = row.dataset.nodeId;
+  clearTreeDragState();
+  if (nodeId === parentId) return;
+  try {
+    state.data = await invoke("move_node", { request: { nodeId, parentId } });
+    state.selectedNodeId = nodeId;
+    ancestorsOf(nodeId).forEach((node) => state.expanded.add(node.id));
+    renderAll();
+    showToast("节点已移动", "success");
+  } catch (error) {
+    showToast(formatError(error), "error");
+  }
+}
+
+function clearTreeDragState() {
+  state.draggingNodeId = null;
+  treeRoot.querySelectorAll(".tree-row.drag-over").forEach((item) => item.classList.remove("drag-over"));
+}
+
+function openNodeMenu() {
+  const node = selectedNode();
+  if (!node) return;
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop">
+      <section class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="nodeMenuTitle">
+        <header class="modal-head">
+          <div>
+            <h2 id="nodeMenuTitle">${escapeHtml(node.title)}</h2>
+            <p>管理当前知识树节点</p>
+          </div>
+          <button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
+        </header>
+        <div class="modal-body">
+          <div class="node-menu-list">
+            <button class="node-menu-button" type="button" data-action="create-node">
+              <span>${icon("plus")}</span><span><strong>新建子节点</strong><small>在当前节点下扩展一级结构</small></span>
+            </button>
+            <button class="node-menu-button" type="button" data-action="rename-node">
+              <span>${icon("pencil")}</span><span><strong>重命名节点</strong><small>节点 ID 与挂载关系保持不变</small></span>
+            </button>
+            <button class="node-menu-button" type="button" data-action="move-node-prompt">
+              <span>${icon("move")}</span><span><strong>移动到其他节点</strong><small>也可以直接拖动左侧树节点</small></span>
+            </button>
+            <button class="node-menu-button" type="button" data-action="delete-node-prompt">
+              <span>${icon("trash-2")}</span><span><strong>删除节点</strong><small>仅允许删除无子节点且无知识点的节点</small></span>
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+function openNodeEditor(mode) {
+  const node = selectedNode();
+  if (!node) return;
+  const isRename = mode === "rename-node";
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop">
+      <section class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="nodeEditorTitle">
+        <header class="modal-head">
+          <div>
+            <h2 id="nodeEditorTitle">${isRename ? "重命名节点" : "新建子节点"}</h2>
+            <p>${isRename ? `当前名称：${escapeHtml(node.title)}` : `父节点：${escapeHtml(node.title)}`}</p>
+          </div>
+          <button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
+        </header>
+        <div class="modal-body">
+          <div class="form-field">
+            <label for="nodeTitleInput">节点名称</label>
+            <input id="nodeTitleInput" type="text" maxlength="200" value="${isRename ? escapeHtml(node.title) : ""}" placeholder="例如：用户增长">
+          </div>
+        </div>
+        <footer class="modal-actions">
+          <button class="button" type="button" data-action="close-modal">取消</button>
+          <button class="button primary" type="button" data-action="save-node-editor" data-mode="${isRename ? "rename" : "create"}">${isRename ? "保存名称" : "创建节点"}</button>
+        </footer>
+      </section>
+    </div>
+  `;
+  const input = document.getElementById("nodeTitleInput");
+  input.focus();
+  input.select();
+}
+
+async function saveNodeEditor(mode) {
+  const input = document.getElementById("nodeTitleInput");
+  const title = input?.value.trim() || "";
+  if (!title) {
+    showToast("请输入节点名称", "error");
+    return;
+  }
+  const node = selectedNode();
+  try {
+    state.data =
+      mode === "rename"
+        ? await invoke("rename_node", { request: { nodeId: node.id, title } })
+        : await invoke("create_node", { request: { parentId: node.id, title } });
+    state.selectedNodeId = state.data.selectedNodeId;
+    ancestorsOf(state.selectedNodeId).forEach((item) => state.expanded.add(item.id));
+    closeModal();
+    renderAll();
+    showToast(mode === "rename" ? "节点名称已更新" : "子节点已创建", "success");
+  } catch (error) {
+    showToast(formatError(error), "error");
+  }
+}
+
+function openMoveNodeDialog() {
+  const node = selectedNode();
+  if (!node) return;
+  if (!node.parentId) {
+    showToast("根节点不能移动", "error");
+    return;
+  }
+  const blocked = descendantIds(node.id);
+  const options = state.data.nodes
+    .filter((item) => !blocked.has(item.id))
+    .map(
+      (item) =>
+        `<option value="${escapeHtml(item.id)}">${"　".repeat(Math.max(0, item.depth - 1))}${escapeHtml(item.title)}</option>`,
+    )
+    .join("");
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop">
+      <section class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="moveNodeTitle">
+        <header class="modal-head">
+          <div>
+            <h2 id="moveNodeTitle">移动「${escapeHtml(node.title)}」</h2>
+            <p>整个子分支会一起移动，节点 ID 保持不变</p>
+          </div>
+          <button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
+        </header>
+        <div class="modal-body">
+          <div class="form-field">
+            <label for="moveParentSelect">新的父节点</label>
+            <select id="moveParentSelect">${options}</select>
+          </div>
+        </div>
+        <footer class="modal-actions">
+          <button class="button" type="button" data-action="close-modal">取消</button>
+          <button class="button primary" type="button" data-action="move-node-submit">确认移动</button>
+        </footer>
+      </section>
+    </div>
+  `;
+}
+
+async function submitMoveNode() {
+  const node = selectedNode();
+  const parentId = document.getElementById("moveParentSelect")?.value;
+  if (!node || !parentId) return;
+  try {
+    state.data = await invoke("move_node", { request: { nodeId: node.id, parentId } });
+    state.selectedNodeId = node.id;
+    ancestorsOf(node.id).forEach((item) => state.expanded.add(item.id));
+    closeModal();
+    renderAll();
+    showToast("节点已移动", "success");
+  } catch (error) {
+    showToast(formatError(error), "error");
+  }
+}
+
+function openDeleteNodeConfirmation() {
+  const node = selectedNode();
+  if (!node) return;
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop">
+      <section class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="deleteNodeTitle">
+        <header class="modal-head">
+          <div>
+            <h2 id="deleteNodeTitle">删除「${escapeHtml(node.title)}」？</h2>
+            <p>只有无子节点且未挂载知识点的节点可以删除</p>
+          </div>
+        </header>
+        <div class="modal-body">
+          <div class="gap-banner">
+            <span>${icon("alert-circle")}</span>
+            <div><strong>结构变更不可撤销</strong><p>删除后该节点 ID 不会保留；知识树中的其他节点不受影响。</p></div>
+          </div>
+        </div>
+        <footer class="modal-actions">
+          <button class="button" type="button" data-action="close-modal">取消</button>
+          <button class="button danger" type="button" data-action="delete-node-confirm">确认删除</button>
+        </footer>
+      </section>
+    </div>
+  `;
+}
+
+async function deleteCurrentNode() {
+  const node = selectedNode();
+  if (!node) return;
+  try {
+    state.data = await invoke("delete_node", { request: { nodeId: node.id } });
+    state.selectedNodeId = state.data.selectedNodeId;
+    closeModal();
+    renderAll();
+    showToast("节点已删除", "success");
+  } catch (error) {
+    showToast(formatError(error), "error");
+  }
+}
+
+async function scanGaps() {
+  try {
+    const report = await invoke("scan_gaps");
+    const items = report.findings
+      .map(
+        (finding) => `
+          <div class="gap-item">
+            <div class="gap-item-head">
+              <span class="gap-dot"></span>
+              <strong>${escapeHtml(finding.title)}</strong>
+              <span class="chip ${finding.severity === "high" ? "warn" : ""}">${finding.severity === "high" ? "高优先级" : "待补充"}</span>
+            </div>
+            <p>${escapeHtml(finding.reason)}</p>
+            ${
+              finding.relatedSources.length
+                ? `<div class="gap-related">本地可用来源：${finding.relatedSources.map(escapeHtml).join("、")}</div>`
+                : ""
+            }
+            <div class="preview-actions" style="padding-left:0">
+              <button class="button" type="button" data-action="gap-open-node" data-node-id="${escapeHtml(finding.nodeId)}">打开节点</button>
+            </div>
+          </div>
+        `,
+      )
+      .join("");
+    modalRoot.innerHTML = `
+      <div class="modal-backdrop">
+        <section class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="gapReportTitle">
+          <header class="modal-head">
+            <div>
+              <h2 id="gapReportTitle">知识缺口报告</h2>
+              <p>扫描 ${report.scannedNodes} 个节点 · 叶子覆盖率 ${report.coveragePercent}%</p>
+            </div>
+            <button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
+          </header>
+          <div class="modal-body">
+            ${
+              report.findings.length
+                ? `<div class="gap-list">${items}</div>`
+                : renderEmptyState({
+                    title: "没有发现明显缺口",
+                    description: "所有叶子节点都已挂载知识点，也没有显式缺失标记。",
+                    action: "close-modal",
+                    actionLabel: "关闭",
+                  })
+            }
+          </div>
+          <footer class="modal-actions">
+            <button class="button primary" type="button" data-action="close-modal">完成</button>
+          </footer>
+        </section>
+      </div>
+    `;
+  } catch (error) {
+    showToast(formatError(error), "error");
+  }
+}
+
+function openExportDialog() {
+  const node = selectedNode();
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop">
+      <section class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="exportTitle">
+        <header class="modal-head">
+          <div>
+            <h2 id="exportTitle">导出知识</h2>
+            <p>${node ? `范围：${escapeHtml(node.title)} 及其子分支` : "范围：全部知识树"}</p>
+          </div>
+          <button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
+        </header>
+        <div class="modal-body">
+          <div class="export-options">
+            <button class="export-option" type="button" data-action="export-format" data-format="markdown">
+              <strong>Markdown</strong>
+              <span>保留标题层级、知识点、来源与双链，可导入 Obsidian 或 Logseq。</span>
+            </button>
+            <button class="export-option" type="button" data-action="export-format" data-format="opml">
+              <strong>OPML</strong>
+              <span>只导出知识树结构，可导入 XMind、幕布等大纲工具。</span>
+            </button>
+          </div>
+        </div>
+        <footer class="modal-actions"><button class="button" type="button" data-action="close-modal">取消</button></footer>
+      </section>
+    </div>
+  `;
+}
+
+async function downloadExport(format) {
+  const node = selectedNode();
+  try {
+    const documentData = await invoke("export_tree", {
+      request: { format, nodeId: node?.id || null },
+    });
+    const blob = new Blob([documentData.content], { type: documentData.mime });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = documentData.filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    closeModal();
+    showToast(`已生成 ${format === "markdown" ? "Markdown" : "OPML"} 导出文件`, "success");
+  } catch (error) {
+    showToast(formatError(error), "error");
   }
 }
 
@@ -1400,6 +1861,27 @@ async function rateReview(rating) {
 
 function openStatus() {
   const service = state.data.service;
+  const ingest = state.ingest || {};
+  const channel =
+    ingest.ready && ingest.port
+      ? `<div class="ingest-channel">
+          <p>在浏览器扩展中填入以下通道。端口在本机回环地址上随机分配，令牌只允许消费一次。</p>
+          <div class="channel-row">
+            <span>端口</span>
+            <code>${escapeHtml(String(ingest.port))}</code>
+            <button class="copy-button" type="button" data-action="copy-ingest" data-copy-value="${escapeHtml(String(ingest.port))}">复制</button>
+          </div>
+          <div class="channel-row">
+            <span>${ingest.tokenActive ? "一次性令牌" : "令牌状态"}</span>
+            <code title="${escapeHtml(ingest.tokenActive ? ingest.token || "" : "")}">${escapeHtml(ingest.tokenActive ? ingest.token || "" : "已使用，请重新生成通道")}</code>
+            <button class="copy-button" type="button" data-action="copy-ingest" data-copy-value="${escapeHtml(ingest.tokenActive ? ingest.token || "" : "")}" ${ingest.tokenActive ? "" : "disabled"}>复制</button>
+          </div>
+          <p>来源白名单：chrome-extension://kkehkpdlfdjmcihdcmneohiphhgpckhl</p>
+        </div>`
+      : `<div class="gap-banner">
+          <span>${icon("alert-circle")}</span>
+          <div><strong>浏览器采集通道未就绪</strong><p>${escapeHtml(ingest.lastError || "未能启动本地接收服务，请重新生成通道。")}</p></div>
+        </div>`;
   modalRoot.innerHTML = `
     <div class="modal-backdrop">
       <section class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="statusTitle">
@@ -1424,15 +1906,21 @@ function openStatus() {
               <span class="status-item-icon">${icon("git-branch")}</span>
               <div><strong>Agent 状态机</strong><span>计划、工具轨迹和确认门禁已接入</span></div>
             </div>
+            <div class="status-item ${ingest.ready ? "" : "offline"}">
+              <span class="status-item-icon">${icon("link")}</span>
+              <div><strong>浏览器采集</strong><span>${ingest.ready ? `运行中 · 127.0.0.1:${ingest.port} · 已接收 ${ingest.received || 0} 次` : "未运行"}</span></div>
+            </div>
             <div class="status-item offline">
               <span class="status-item-icon">${icon("alert-circle")}</span>
               <div><strong>WorkBuddy 云桥</strong><span>尚未配置，语义抽取质量与云端合并能力待接通</span></div>
             </div>
           </div>
           <p class="source-excerpt" style="margin-top:14px">${escapeHtml(service.message)}</p>
+          ${channel}
         </div>
         <footer class="modal-actions">
-          <button class="button ghost" type="button" data-action="open-reset">重置演示数据</button>
+          <button class="button ghost" type="button" data-action="open-reset">重置本地数据</button>
+          <button class="button" type="button" data-action="restart-ingest">${icon("refresh")}重新生成通道</button>
           <button class="button primary" type="button" data-action="close-modal">知道了</button>
         </footer>
       </section>
@@ -1446,35 +1934,56 @@ function openResetConfirmation() {
       <section class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="resetTitle">
         <header class="modal-head">
           <div>
-            <h2 id="resetTitle">重置全部本地演示数据？</h2>
+            <h2 id="resetTitle">重置全部本地数据？</h2>
             <p>导入的来源、知识点、预览与复习记录都会被删除</p>
           </div>
         </header>
         <div class="modal-body">
           <div class="gap-banner">
             <span>${icon("alert-circle")}</span>
-            <div><strong>这个操作不可撤销</strong><p>只影响星际学伴桌面端创建的本地测试数据，不会改动仓库 fixtures。</p></div>
+            <div><strong>这个操作不可撤销</strong><p>只影响星际学伴桌面端应用数据目录；外部测试样本和仓库文件不会被修改。</p></div>
           </div>
         </div>
         <footer class="modal-actions">
           <button class="button" type="button" data-action="close-modal">取消</button>
-          <button class="button danger" type="button" data-action="reset-demo">确认重置</button>
+          <button class="button danger" type="button" data-action="reset-data">确认重置</button>
         </footer>
       </section>
     </div>
   `;
 }
 
-async function resetDemo() {
+async function resetData() {
   try {
-    state.data = await invoke("reset_demo");
+    state.data = await invoke("reset_data");
     state.selectedNodeId = state.data.selectedNodeId;
     state.view = "knowledge";
+    state.messages = state.messages.slice(0, 1);
     closeModal();
     renderAll();
-    showToast("演示数据已恢复", "success");
+    showToast("本地数据已重置", "success");
   } catch (error) {
     showToast(formatError(error), "error");
+  }
+}
+
+async function restartIngest() {
+  try {
+    state.ingest = await invoke("restart_ingest");
+    showToast("浏览器采集通道已重新生成", "success");
+    openStatus();
+  } catch (error) {
+    showToast(formatError(error), "error");
+  }
+}
+
+async function copyIngestValue(value) {
+  if (!value) return;
+  try {
+    await navigator.clipboard.writeText(value);
+    showToast("已复制", "success");
+  } catch {
+    showToast("复制失败，请手动选择文本", "error");
   }
 }
 

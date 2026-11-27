@@ -12,6 +12,7 @@ build = "build.rs"
 [dependencies]
 sc-agent = { workspace = true }
 sc-core = { workspace = true }
+sc-ingest = { workspace = true }
 sc-parser = { workspace = true }
 sc-tools = { workspace = true }
 serde = { version = "1.0", features = ["derive"] }
@@ -24,6 +25,7 @@ tauri-build = { version = "2" }
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+demo-fixtures = []
 
 [lints]
 workspace = true

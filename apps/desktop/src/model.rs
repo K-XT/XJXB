@@ -1,12 +1,12 @@
-use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+#[cfg(any(test, feature = "demo-fixtures"))]
+use std::collections::BTreeMap;
 
 use sc_parser::api::{Block, ParseOptions, ParseOutcome, ParseRequest};
 use sc_tools::{KpExtractOptions, KpExtractOutcome, kp_extract};
 use serde::{Deserialize, Serialize};
-
-const FRAMEWORK: &str = include_str!("../../../fixtures/framework/framework.txt");
-const TECH_BLOG: &[u8] = include_bytes!("../../../fixtures/web/tech_blog.html");
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -69,6 +69,8 @@ pub struct CandidateRecord {
 pub struct PreviewRecord {
     pub id: String,
     pub file_name: String,
+    pub source_platform: String,
+    pub source_location: String,
     pub format: String,
     pub title: String,
     pub author: String,
@@ -83,7 +85,7 @@ pub struct PreviewRecord {
     pub candidates: Vec<CandidateRecord>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewRecord {
     pub kp_id: String,
@@ -91,12 +93,26 @@ pub struct ReviewRecord {
     pub reviews: u32,
     pub due: bool,
     pub last_rating: String,
+    #[serde(default)]
+    pub memory: ReviewMemoryRecord,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewMemoryRecord {
+    pub stability: f64,
+    pub difficulty: f64,
+    pub reps: u32,
+    pub lapses: u32,
+    pub last_review_ms: u64,
+    pub due_at_ms: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoreData {
     pub version: u32,
+    pub mode: String,
     pub nodes: Vec<TreeNodeRecord>,
     pub knowledge_points: Vec<KnowledgePointRecord>,
     pub sources: Vec<SourceRecord>,
@@ -192,8 +208,50 @@ pub struct AgentRunResponse {
     pub apply_label: String,
 }
 
-pub fn seed_data() -> StoreData {
-    let nodes = parse_framework();
+pub fn empty_data() -> StoreData {
+    StoreData {
+        version: 2,
+        mode: "本地工作台".to_owned(),
+        nodes: vec![TreeNodeRecord {
+            id: "root-personal".to_owned(),
+            parent_id: None,
+            title: "我的知识".to_owned(),
+            depth: 1,
+            order_key: 10,
+            mastery: 0,
+            gap: false,
+        }],
+        knowledge_points: Vec::new(),
+        sources: Vec::new(),
+        previews: Vec::new(),
+        reviews: Vec::new(),
+        operations: vec!["本地工作台已初始化".to_owned()],
+    }
+}
+
+pub fn fresh_data(demo_dir: Option<&Path>) -> Result<StoreData, String> {
+    #[cfg(any(test, feature = "demo-fixtures"))]
+    if let Some(directory) = demo_dir {
+        return load_demo_data(directory);
+    }
+    let _ = demo_dir;
+    Ok(empty_data())
+}
+
+#[cfg(any(test, feature = "demo-fixtures"))]
+fn load_demo_data(directory: &Path) -> Result<StoreData, String> {
+    let framework_path = directory.join("framework").join("framework.txt");
+    let article_path = directory.join("web").join("tech_blog.html");
+    let framework = std::fs::read_to_string(&framework_path)
+        .map_err(|error| format!("无法读取演示树样本 {}：{error}", framework_path.display()))?;
+    let article = std::fs::read(&article_path)
+        .map_err(|error| format!("无法读取演示网页样本 {}：{error}", article_path.display()))?;
+    Ok(demo_data(&framework, &article))
+}
+
+#[cfg(any(test, feature = "demo-fixtures"))]
+fn demo_data(framework: &str, article: &[u8]) -> StoreData {
+    let nodes = parse_framework(framework);
     let mut knowledge_points = seed_knowledge_points();
     let mut sources = seed_sources();
     let reviews = knowledge_points
@@ -206,10 +264,11 @@ pub fn seed_data() -> StoreData {
             reviews: index as u32,
             due: index < 4,
             last_rating: String::new(),
+            memory: ReviewMemoryRecord::default(),
         })
         .collect();
 
-    if let Some((source, kp)) = parsed_fixture_sample() {
+    if let Some((source, kp)) = parsed_fixture_sample(article) {
         sources.push(source);
         if let Some(kp) = kp {
             knowledge_points.push(kp);
@@ -217,13 +276,14 @@ pub fn seed_data() -> StoreData {
     }
 
     StoreData {
-        version: 1,
+        version: 2,
+        mode: "本地演示".to_owned(),
         nodes,
         knowledge_points,
         sources,
         previews: Vec::new(),
         reviews,
-        operations: vec!["本地演示数据已初始化".to_owned()],
+        operations: vec!["外部演示样本已初始化".to_owned()],
     }
 }
 
@@ -277,11 +337,14 @@ pub fn snapshot(data: &StoreData, selected_node_id: Option<String>) -> AppSnapsh
             inbox_count: data.previews.len(),
         },
         service: ServiceStatus {
-            mode: "本地演示".to_owned(),
+            mode: data.mode.clone(),
             model_connected: false,
-            message:
-                "Rust 解析与本地工作台已接通；WorkBuddy 云桥尚未接入，Agent 使用本地演示策略。"
-                    .to_owned(),
+            message: if data.mode == "本地演示" {
+                "演示样本来自外部目录；Rust 解析与本地工作台已接通，WorkBuddy 云桥尚未接入。"
+                    .to_owned()
+            } else {
+                "Rust 解析、本地知识库与浏览器采集通道已接通；WorkBuddy 云桥尚未接入。".to_owned()
+            },
             version: env!("CARGO_PKG_VERSION").to_owned(),
         },
     }
@@ -372,6 +435,13 @@ pub fn parse_import(request: &ParseFileRequest) -> Result<PreviewRecord, String>
     let preview = PreviewRecord {
         id: new_id("preview"),
         file_name: request.name.clone(),
+        source_platform: match request.source_kind.as_deref() {
+            Some("BrowserExtension") => "浏览器插件",
+            Some("Screenshot") => "截图",
+            _ => "本地文件",
+        }
+        .to_owned(),
+        source_location: request.name.clone(),
         format: format.to_owned(),
         title: document.metadata.title.clone(),
         author: document
@@ -393,17 +463,13 @@ pub fn parse_import(request: &ParseFileRequest) -> Result<PreviewRecord, String>
             .collect(),
         candidates,
     };
-    let _source_kind = request
-        .source_kind
-        .as_deref()
-        .unwrap_or("LocalFile")
-        .to_owned();
     Ok(preview)
 }
 
-fn parse_framework() -> Vec<TreeNodeRecord> {
+#[cfg(any(test, feature = "demo-fixtures"))]
+fn parse_framework(source: &str) -> Vec<TreeNodeRecord> {
     let mut nodes = Vec::new();
-    for (index, line) in FRAMEWORK.lines().enumerate() {
+    for (index, line) in source.lines().enumerate() {
         if !line.starts_with("node=") {
             continue;
         }
@@ -453,6 +519,7 @@ fn parse_framework() -> Vec<TreeNodeRecord> {
     nodes
 }
 
+#[cfg(any(test, feature = "demo-fixtures"))]
 fn seed_sources() -> Vec<SourceRecord> {
     vec![
         SourceRecord {
@@ -497,6 +564,7 @@ fn seed_sources() -> Vec<SourceRecord> {
     ]
 }
 
+#[cfg(any(test, feature = "demo-fixtures"))]
 fn seed_knowledge_points() -> Vec<KnowledgePointRecord> {
     vec![
         KnowledgePointRecord {
@@ -622,9 +690,10 @@ fn seed_knowledge_points() -> Vec<KnowledgePointRecord> {
     ]
 }
 
-fn parsed_fixture_sample() -> Option<(SourceRecord, Option<KnowledgePointRecord>)> {
+#[cfg(any(test, feature = "demo-fixtures"))]
+fn parsed_fixture_sample(article: &[u8]) -> Option<(SourceRecord, Option<KnowledgePointRecord>)> {
     let request = ParseRequest {
-        html_bytes: TECH_BLOG,
+        html_bytes: article,
         url: Some("https://demo.local/parser-modules"),
         content_type: Some("text/html; charset=utf-8"),
         options: ParseOptions::default(),
@@ -722,10 +791,18 @@ mod tests {
 
     #[test]
     fn seed_contains_tree_sources_and_knowledge() {
-        let data = seed_data();
+        let samples = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("fixtures");
+        let data = match fresh_data(Some(&samples)) {
+            Ok(data) => data,
+            Err(error) => panic!("external demo data failed: {error}"),
+        };
         assert_eq!(data.nodes.len(), 51);
         assert!(data.sources.len() >= 4);
         assert!(data.knowledge_points.len() >= 8);
+        assert_eq!(data.mode, "本地演示");
         let view = snapshot(&data, None);
         assert_eq!(view.stats.node_count, 51);
         assert_eq!(view.selected_node_id, "fw-io-01-01");
@@ -733,9 +810,19 @@ mod tests {
 
     #[test]
     fn technical_fixture_flows_through_real_parser() {
+        let article_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("fixtures")
+            .join("web")
+            .join("tech_blog.html");
+        let bytes = match std::fs::read(article_path) {
+            Ok(bytes) => bytes,
+            Err(error) => panic!("external fixture missing: {error}"),
+        };
         let request = ParseFileRequest {
             name: "tech_blog.html".to_owned(),
-            bytes: TECH_BLOG.to_vec(),
+            bytes,
             content_type: Some("text/html; charset=utf-8".to_owned()),
             source_kind: Some("LocalFile".to_owned()),
         };
@@ -747,5 +834,16 @@ mod tests {
             }
             Err(error) => panic!("fixture unexpectedly failed: {error}"),
         }
+    }
+
+    #[test]
+    fn release_seed_contains_only_product_root() {
+        let data = empty_data();
+        assert_eq!(data.version, 2);
+        assert_eq!(data.mode, "本地工作台");
+        assert_eq!(data.nodes.len(), 1);
+        assert_eq!(data.nodes[0].id, "root-personal");
+        assert!(data.knowledge_points.is_empty());
+        assert!(data.sources.is_empty());
     }
 }
