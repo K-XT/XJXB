@@ -4,6 +4,17 @@
 
 当前仓库已经具备可运行的 Windows 桌面端、本地文件与浏览器采集、知识树编辑、知识点管理、FSRS-5 复习、缺口扫描和导出能力。WorkBuddy 云模型桥仍等待发布域名与 SDK 配置，因此当前版本不会伪造云端分析结果。
 
+## v0.2.2 整合能力
+
+- Nexus 知识胶囊：支持 `nexus.knowledge-capsule.v1` 导入与导出，单文件最多 500 条、50 MB。
+- JSON 知识导入：保留 JSON 原文，同时转换为 Markdown 进入解析、知识点提取和知识树。
+- 内置在线 Agent：通过 OpenAI 兼容 `/chat/completions` 接口直接调用在线模型，不需要打开 Codex、WorkBuddy 或其他 Agent 软件。
+- 自动路由：简单问题走单 Agent，复杂目标自动拆成多 Agent 计划；也可手动选择单 Agent、多 Agent 或本地模式。
+- 多 Agent 协作：资料研究员、分析员、撰写员、审核员分别处理子任务，协调员最后汇总。
+- 写操作隔离：整理收件箱固定使用本地流程，在线 Agent 只分析并提出建议。
+- 凭据安全：API Key 保存到 Windows 系统凭据库，不写进桌面数据文件。
+- 外部兼容同步：可选写入 WorkBuddy、Codex、DeepSeek Harness 的全局知识标记；内部 Agent 不依赖该功能。
+
 ## 当前能力
 
 ### 桌面工作台
@@ -42,9 +53,10 @@
 ### Agent 与云桥基础
 
 - `sc-agent` 已实现七态状态机、计划校验、工具循环、确认挂起、上下文预算和轨迹守卫。
-- 桌面端 Agent 当前使用本地演示策略，并展示可审查的工具轨迹。
+- 桌面端 Agent 支持本地策略与内置在线模型双通道。
+- 复杂目标可拆解为多角色计划，并把每步结果和最终汇总回传 Agent 面板。
 - `sc-gateway` 已具备模型能力选择、流式增量聚合、工具参数分片合并、错误码映射、重试策略和 Mock Gateway。
-- 真正的 WorkBuddy 云端模型调用等待发布域名和官方 SDK 配置。
+- WorkBuddy SDK 通道保留为未来接入点；当前可用通道为 OpenAI 兼容 API。
 
 ## 架构
 
@@ -72,21 +84,19 @@ apps/desktop -> sc-agent -> sc-tools -> sc-parser / sc-core / sc-index / sc-stor
 apps/extension -> sc-ingest
 ```
 
-业务规则使用 Rust 实现。模型调用只能通过 WorkBuddy 官方 JS SDK 云桥，不直连模型厂商，也不手拼云端 LLM 路径。
+业务规则使用 Rust 实现。当前在线 Agent 通过用户配置的 OpenAI 兼容接口直接调用模型；WorkBuddy 官方 SDK 云桥保留为后续接入点。
 
 ## 环境要求
 
 - Windows 10/11。
 - WebView2 Runtime。
-- Rust 工具链。
-- 桌面端当前使用 `stable`，因为 Tauri 2.12 要求 Rust 1.90 以上。
-- 其他 crate 仍遵循仓库 `rust-toolchain.toml` 固定版本。
+- Rust 1.90 以上（仓库 `rust-toolchain.toml` 使用 `stable`，Tauri 2.12 要求 Rust 1.90 以上）。
 
 检查环境：
 
 ```powershell
-rustc +stable --version
-cargo +stable --version
+rustc --version
+cargo --version
 ```
 
 ## 快速开始
@@ -94,7 +104,7 @@ cargo +stable --version
 ### 启动发布工作台
 
 ```powershell
-cargo +stable run -p sc-desktop
+cargo run -p sc-desktop
 ```
 
 首次启动只创建“我的知识”根节点，不包含任何测试夹具。
@@ -102,7 +112,7 @@ cargo +stable run -p sc-desktop
 ### 从外部样本启动演示模式
 
 ```powershell
-cargo +stable run -p sc-desktop --features demo-fixtures -- --demo-dir fixtures
+cargo run -p sc-desktop --features demo-fixtures -- --demo-dir fixtures
 ```
 
 或使用：
@@ -116,7 +126,7 @@ just dev
 ## 构建桌面端
 
 ```powershell
-cargo +stable build --release -p sc-desktop
+cargo build --release -p sc-desktop
 ```
 
 产物：
@@ -195,10 +205,11 @@ python -B scripts/check_placeholders.py
 
 ## 已知边界
 
-- WorkBuddy 云桥尚未接入，暂不能执行真实模型分析与云端语义合并。
+- 在线 Agent 需要网络和有效模型 API Key；未配置时自动退回本地策略。
+- WorkBuddy SDK 云桥尚未接入。
 - 尚未接入图片 OCR、多模态取文和扫描 PDF 自动识别。
 - PDF、图片导出、题目生成、音视频转写尚未实现。
-- 移动端分享、云同步、安装包、签名和自动更新尚未完成。
+- 移动端分享、云同步、签名和自动更新尚未完成。
 - PDF/Word 解析按本地文本层工作；加密或纯图片文档需要专用通道。
 
 ## 文档

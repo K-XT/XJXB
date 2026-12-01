@@ -487,6 +487,12 @@ svg {
   line-height: 1.4;
 }
 
+.agent-heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .eyebrow {
   margin: 0 0 2px;
   color: var(--text-tertiary);
@@ -1628,6 +1634,25 @@ svg {
   margin: 0;
 }
 
+.agent-answer {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.agent-warning-list {
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.agent-warning-list span {
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  color: var(--warn-ink);
+  background: var(--warn-soft);
+  font-size: 9px;
+}
+
 .message-bubble p + p,
 .message-bubble p + .agent-plan,
 .message-bubble .agent-plan + .agent-steps {
@@ -1816,6 +1841,23 @@ svg {
   align-items: center;
   justify-content: space-between;
   padding: 0 7px 7px 11px;
+}
+
+.composer-options {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.composer-options select {
+  height: 25px;
+  padding: 0 22px 0 7px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+  font-size: 9px;
 }
 
 .composer-footer > span {
@@ -2270,6 +2312,11 @@ svg {
   background: var(--bg-subtle);
 }
 
+.status-item > div {
+  min-width: 0;
+  flex: 1;
+}
+
 .status-item-icon {
   display: grid;
   place-items: center;
@@ -2296,6 +2343,35 @@ svg {
   display: block;
   color: var(--text-secondary);
   font-size: 9px;
+}
+
+.button.compact {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 9px;
+}
+
+.provider-presets,
+.llm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin-top: 10px;
+}
+
+.provider-presets button {
+  padding: 5px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+  font-size: 9px;
+}
+
+.provider-presets button:hover {
+  border-color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .ingest-channel {

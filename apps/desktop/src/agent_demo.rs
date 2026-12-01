@@ -182,6 +182,32 @@ pub fn run_local_agent(
         return Err("请输入要交给 Agent 的任务".to_owned());
     }
     let mode = detect_mode(goal);
+    if matches!(mode, AgentMode::Organize) && data.previews.is_empty() {
+        return Ok(AgentRunResponse {
+            run_id: new_id("run"),
+            state: "done".to_owned(),
+            termination: "GoalReached".to_owned(),
+            summary: "收件箱为空，无需整理。请先通过「采集收件箱」导入 PDF、Word、Markdown、HTML 或 JSON，再执行整理。".to_owned(),
+            plan: vec![AgentPlanView {
+                seq: 1,
+                intent: "检查待整理收件箱".to_owned(),
+                tool: "inbox_check".to_owned(),
+                role: "本地执行器".to_owned(),
+            }],
+            steps: vec![AgentStepView {
+                seq: 1,
+                tool: "inbox_check".to_owned(),
+                tool_label: "收件箱检查".to_owned(),
+                intent: "检查待整理收件箱".to_owned(),
+                status: "ok".to_owned(),
+                detail: "待整理条目：0 篇。没有需要写入知识树的内容。".to_owned(),
+            }],
+            can_apply: false,
+            apply_label: String::new(),
+            mode: "local".to_owned(),
+            warnings: Vec::new(),
+        });
+    }
     let node = data
         .nodes
         .iter()
@@ -254,6 +280,7 @@ pub fn run_local_agent(
                                 .target_tool
                                 .clone()
                                 .unwrap_or_else(|| "本地工具".to_owned()),
+                            role: "本地执行器".to_owned(),
                         })
                         .collect()
                 })
@@ -320,6 +347,8 @@ pub fn run_local_agent(
                 steps,
                 can_apply,
                 apply_label: format!("批准并整理 {} 篇", data.previews.len()),
+                mode: "local".to_owned(),
+                warnings: Vec::new(),
             })
         }
         AgentOutcome::Err(error) => Err(format!("Agent 执行失败：{}", error.code)),
@@ -422,8 +451,9 @@ mod tests {
         match run_local_agent("整理收件箱到当前节点", &data, "root-personal") {
             Ok(result) => {
                 assert_eq!(result.state, "done");
-                assert_eq!(result.plan.len(), 3);
-                assert_eq!(result.steps.len(), 3);
+                assert_eq!(result.plan.len(), 1);
+                assert_eq!(result.steps.len(), 1);
+                assert!(result.summary.contains("收件箱为空"));
                 assert!(!result.can_apply);
             }
             Err(error) => panic!("agent unexpectedly failed: {error}"),

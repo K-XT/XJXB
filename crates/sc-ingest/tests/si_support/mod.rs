@@ -3,6 +3,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::time::Duration;
 
 use sc_ingest::{Bootstrap, Credential, IngestConfig, IngestServer, bootstrap};
 
@@ -62,10 +63,7 @@ pub fn spawn_server_with(config: IngestConfig) -> Harness {
 }
 
 pub fn send_raw(port: u16, request: &str) -> Response {
-    let mut stream = match TcpStream::connect(("127.0.0.1", port)) {
-        Ok(stream) => stream,
-        Err(_) => panic!("connect failed"),
-    };
+    let mut stream = connect_with_retry(port);
     if stream.write_all(request.as_bytes()).is_err() {
         panic!("write failed");
     }
@@ -74,6 +72,27 @@ pub fn send_raw(port: u16, request: &str) -> Response {
         panic!("read failed");
     }
     parse_response(&raw)
+}
+
+fn connect_with_retry(port: u16) -> TcpStream {
+    const ATTEMPTS: usize = 50;
+    const RETRY_DELAY: Duration = Duration::from_millis(20);
+
+    let mut last_error = None;
+    for attempt in 0..ATTEMPTS {
+        match TcpStream::connect(("127.0.0.1", port)) {
+            Ok(stream) => return stream,
+            Err(error) => last_error = Some(error),
+        }
+        if attempt + 1 < ATTEMPTS {
+            std::thread::sleep(RETRY_DELAY);
+        }
+    }
+
+    panic!(
+        "connect failed after {ATTEMPTS} attempts on 127.0.0.1:{port}: {}",
+        last_error.map_or_else(|| "unknown error".to_owned(), |error| error.to_string())
+    );
 }
 
 fn parse_response(raw: &[u8]) -> Response {

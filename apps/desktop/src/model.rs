@@ -49,6 +49,8 @@ pub struct SourceRecord {
     pub char_count: usize,
     pub excerpt: String,
     pub location: String,
+    #[serde(default)]
+    pub content: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -81,8 +83,26 @@ pub struct PreviewRecord {
     pub input_bytes: usize,
     pub blocks: Vec<String>,
     pub excerpt: String,
+    #[serde(default)]
+    pub content: String,
     pub warnings: Vec<String>,
     pub candidates: Vec<CandidateRecord>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmConfigRecord {
+    pub base_url: String,
+    pub model: String,
+}
+
+impl Default for LlmConfigRecord {
+    fn default() -> Self {
+        Self {
+            base_url: "https://api.deepseek.com/v1".to_owned(),
+            model: "deepseek-chat".to_owned(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -119,6 +139,20 @@ pub struct StoreData {
     pub previews: Vec<PreviewRecord>,
     pub reviews: Vec<ReviewRecord>,
     pub operations: Vec<String>,
+    #[serde(default)]
+    pub llm: LlmConfigRecord,
+    #[serde(default)]
+    pub agent_runs: Vec<AgentRunRecord>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRunRecord {
+    pub id: String,
+    pub goal: String,
+    pub mode: String,
+    pub summary: String,
+    pub created_at: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -193,6 +227,8 @@ pub struct AgentPlanView {
     pub seq: u8,
     pub intent: String,
     pub tool: String,
+    #[serde(default)]
+    pub role: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -206,11 +242,15 @@ pub struct AgentRunResponse {
     pub steps: Vec<AgentStepView>,
     pub can_apply: bool,
     pub apply_label: String,
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 pub fn empty_data() -> StoreData {
     StoreData {
-        version: 2,
+        version: 3,
         mode: "本地工作台".to_owned(),
         nodes: vec![TreeNodeRecord {
             id: "root-personal".to_owned(),
@@ -226,6 +266,8 @@ pub fn empty_data() -> StoreData {
         previews: Vec::new(),
         reviews: Vec::new(),
         operations: vec!["本地工作台已初始化".to_owned()],
+        llm: LlmConfigRecord::default(),
+        agent_runs: Vec::new(),
     }
 }
 
@@ -276,7 +318,7 @@ fn demo_data(framework: &str, article: &[u8]) -> StoreData {
     }
 
     StoreData {
-        version: 2,
+        version: 3,
         mode: "本地演示".to_owned(),
         nodes,
         knowledge_points,
@@ -284,6 +326,8 @@ fn demo_data(framework: &str, article: &[u8]) -> StoreData {
         previews: Vec::new(),
         reviews,
         operations: vec!["外部演示样本已初始化".to_owned()],
+        llm: LlmConfigRecord::default(),
+        agent_runs: Vec::new(),
     }
 }
 
@@ -354,15 +398,30 @@ pub fn parse_import(request: &ParseFileRequest) -> Result<PreviewRecord, String>
     if request.bytes.is_empty() {
         return Err("文件内容为空".to_owned());
     }
-    if request.bytes.len() > 30 * 1024 * 1024 {
-        return Err("单个文件不能超过 30 MB".to_owned());
-    }
     let extension = request
         .name
         .rsplit('.')
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
+    let max_bytes = if extension == "json" {
+        50 * 1024 * 1024
+    } else {
+        30 * 1024 * 1024
+    };
+    if request.bytes.len() > max_bytes {
+        return Err(format!(
+            "单个{}文件不能超过 {} MB",
+            if extension == "json" { " JSON " } else { "" },
+            max_bytes / 1024 / 1024
+        ));
+    }
+    let converted_json = if extension == "json" {
+        Some(json_to_markdown(&request.bytes)?)
+    } else {
+        None
+    };
+    let parse_bytes = converted_json.as_deref().unwrap_or(&request.bytes);
     if matches!(
         extension.as_str(),
         "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp"
@@ -376,7 +435,7 @@ pub fn parse_import(request: &ParseFileRequest) -> Result<PreviewRecord, String>
         ..ParseOptions::default()
     };
     let parse_request = ParseRequest {
-        html_bytes: &request.bytes,
+        html_bytes: parse_bytes,
         url: None,
         content_type: request.content_type.as_deref(),
         options,
@@ -425,12 +484,16 @@ pub fn parse_import(request: &ParseFileRequest) -> Result<PreviewRecord, String>
             return Err(format!("知识点提取失败（{}）", error.code));
         }
     };
-    let format = match document.stats.format {
-        sc_parser::api_documents::OutputFormat::Html => "HTML",
-        sc_parser::api_documents::OutputFormat::Pdf => "PDF",
-        sc_parser::api_documents::OutputFormat::Docx => "DOCX",
-        sc_parser::api_documents::OutputFormat::Markdown => "Markdown",
-        sc_parser::api_documents::OutputFormat::Image => "图片",
+    let format = if extension == "json" {
+        "JSON"
+    } else {
+        match document.stats.format {
+            sc_parser::api_documents::OutputFormat::Html => "HTML",
+            sc_parser::api_documents::OutputFormat::Pdf => "PDF",
+            sc_parser::api_documents::OutputFormat::Docx => "DOCX",
+            sc_parser::api_documents::OutputFormat::Markdown => "Markdown",
+            sc_parser::api_documents::OutputFormat::Image => "图片",
+        }
     };
     let preview = PreviewRecord {
         id: new_id("preview"),
@@ -456,6 +519,7 @@ pub fn parse_import(request: &ParseFileRequest) -> Result<PreviewRecord, String>
         input_bytes: document.stats.input_bytes,
         blocks: document.blocks.iter().take(12).map(block_brief).collect(),
         excerpt: truncate_chars(&document.text, 420).to_owned(),
+        content: document.text.clone(),
         warnings: document
             .warnings
             .iter()
@@ -464,6 +528,19 @@ pub fn parse_import(request: &ParseFileRequest) -> Result<PreviewRecord, String>
         candidates,
     };
     Ok(preview)
+}
+
+fn json_to_markdown(raw: &[u8]) -> Result<Vec<u8>, String> {
+    let value: serde_json::Value =
+        serde_json::from_slice(raw).map_err(|error| format!("JSON 文件格式无效：{error}"))?;
+    let title = value
+        .get("title")
+        .or_else(|| value.get("name"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("JSON 知识");
+    let body = serde_json::to_string_pretty(&value)
+        .map_err(|error| format!("无法序列化 JSON：{error}"))?;
+    Ok(format!("# {title}\n\n```json\n{body}\n```\n").into_bytes())
 }
 
 #[cfg(any(test, feature = "demo-fixtures"))]
@@ -534,6 +611,8 @@ fn seed_sources() -> Vec<SourceRecord> {
             excerpt: "增长不是单点动作，而是围绕用户价值建立可重复的实验闭环。先找到北极星指标，再拆解获客、激活、留存、变现与推荐链路。"
                 .to_owned(),
             location: "https://example.com/growth-playbook".to_owned(),
+            content: "增长不是单点动作，而是围绕用户价值建立可重复的实验闭环。先找到北极星指标，再拆解获客、激活、留存、变现与推荐链路。"
+                .to_owned(),
         },
         SourceRecord {
             id: "source-retention".to_owned(),
@@ -547,6 +626,8 @@ fn seed_sources() -> Vec<SourceRecord> {
             excerpt: "留存曲线回答用户是否持续获得价值。平坦尾部代表稳定核心用户，持续下探则说明激活质量或产品价值存在问题。"
                 .to_owned(),
             location: "retention-handbook.pdf".to_owned(),
+            content: "留存曲线回答用户是否持续获得价值。平坦尾部代表稳定核心用户，持续下探则说明激活质量或产品价值存在问题。"
+                .to_owned(),
         },
         SourceRecord {
             id: "source-funnel".to_owned(),
@@ -560,6 +641,8 @@ fn seed_sources() -> Vec<SourceRecord> {
             excerpt: "漏斗分析必须先把业务过程拆成互斥且可观测的阶段，再比较转化率和停留时长，不能只看最终转化。"
                 .to_owned(),
             location: "metrics-notes.md".to_owned(),
+            content: "漏斗分析必须先把业务过程拆成互斥且可观测的阶段，再比较转化率和停留时长，不能只看最终转化。"
+                .to_owned(),
         },
     ]
 }
@@ -717,6 +800,7 @@ fn parsed_fixture_sample(article: &[u8]) -> Option<(SourceRecord, Option<Knowled
         char_count: document.stats.char_count,
         excerpt: truncate_chars(&document.text, 280).to_owned(),
         location: "fixtures/web/tech_blog.html".to_owned(),
+        content: document.text.clone(),
     };
     let kp = match kp_extract(&document, &KpExtractOptions::default()) {
         KpExtractOutcome::Ok(result) => {
@@ -837,9 +921,23 @@ mod tests {
     }
 
     #[test]
+    fn json_import_is_preserved_and_converted_to_markdown() {
+        let request = ParseFileRequest {
+            name: "knowledge.json".to_owned(),
+            bytes: r#"{"title":"JSON 知识","items":["A","B"]}"#.as_bytes().to_vec(),
+            content_type: Some("application/json".to_owned()),
+            source_kind: Some("LocalFile".to_owned()),
+        };
+        let preview = parse_import(&request).expect("json preview");
+        assert_eq!(preview.format, "JSON");
+        assert!(preview.content.contains("JSON 知识"));
+        assert!(!preview.blocks.is_empty());
+    }
+
+    #[test]
     fn release_seed_contains_only_product_root() {
         let data = empty_data();
-        assert_eq!(data.version, 2);
+        assert_eq!(data.version, 3);
         assert_eq!(data.mode, "本地工作台");
         assert_eq!(data.nodes.len(), 1);
         assert_eq!(data.nodes[0].id, "root-personal");

@@ -14,9 +14,18 @@ use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::agent_demo::run_local_agent;
+use crate::agent_smart::{AgentMode, run_smart_agent};
+use crate::knowledge_exchange::{
+    ExternalAgentStatus, export_capsule, external_agent_statuses, looks_like_capsule,
+    sync_external_agent as sync_external_knowledge,
+};
+use crate::llm::{
+    LlmConfigPublic, api_key, clear_api_key, public_config, save_api_key, test_connection,
+};
 use crate::model::{
-    AgentRunResponse, AppSnapshot, KnowledgePointRecord, ParseFileRequest, PreviewRecord,
-    ReviewRecord, SourceRecord, StoreData, new_id, parse_import, snapshot,
+    AgentRunRecord, AgentRunResponse, AppSnapshot, KnowledgePointRecord, LlmConfigRecord,
+    ParseFileRequest, PreviewRecord, ReviewRecord, SourceRecord, StoreData, new_id, parse_import,
+    snapshot,
 };
 
 const EXTENSION_ID: &str = "kkehkpdlfdjmcihdcmneohiphhgpckhl";
@@ -278,12 +287,43 @@ pub struct RateReviewRequest {
 pub struct RunAgentRequest {
     pub goal: String,
     pub selected_node_id: String,
+    #[serde(default)]
+    pub mode: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmConfigRequest {
+    pub base_url: String,
+    pub model: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalAgentRequest {
+    pub agent_id: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapsuleExportRequest {
+    #[serde(default)]
+    pub node_id: Option<String>,
 }
 
 #[tauri::command]
 pub fn bootstrap(state: State<'_, AppState>) -> Result<AppSnapshot, String> {
     let data = state.lock()?;
-    Ok(snapshot(&data, None))
+    let mut view = snapshot(&data, None);
+    view.service.model_connected = api_key().ok().flatten().is_some();
+    view.service.message = if view.service.model_connected {
+        "内置 Agent 已配置在线模型；知识库仍保存在本机。".to_owned()
+    } else {
+        "内置 Agent 可用；在 Agent 面板配置在线模型后可生成真实分析与多 Agent 汇总。".to_owned()
+    };
+    Ok(view)
 }
 
 #[tauri::command]
@@ -291,6 +331,28 @@ pub async fn parse_file(
     state: State<'_, AppState>,
     request: ParseFileRequest,
 ) -> Result<PreviewRecord, String> {
+    if request.name.to_ascii_lowercase().ends_with(".json") && looks_like_capsule(&request.bytes) {
+        let mut previews =
+            crate::knowledge_exchange::parse_capsule_file(&request.bytes, &request.name)?;
+        if previews.is_empty() {
+            return Err("知识胶囊中没有可导入文件".to_owned());
+        }
+        {
+            let mut data = state.lock()?;
+            for preview in &previews {
+                data.previews.push(preview.clone());
+            }
+            data.operations.push(format!(
+                "解析知识胶囊《{}》：{} 个文件",
+                request.name,
+                previews.len()
+            ));
+        }
+        let data = state.lock()?;
+        state.save(&data)?;
+        let first = previews.remove(0);
+        return Ok(first);
+    }
     let preview = tauri::async_runtime::spawn_blocking(move || parse_import(&request))
         .await
         .map_err(|error| format!("解析任务异常结束：{error}"))??;
@@ -321,7 +383,9 @@ pub async fn pick_files_and_parse(
             .set_title("选择要分析的文件")
             .add_filter(
                 "支持的文件",
-                &["html", "htm", "md", "markdown", "txt", "pdf", "docx"],
+                &[
+                    "html", "htm", "md", "markdown", "txt", "json", "pdf", "docx",
+                ],
             )
             .blocking_pick_files()
     })
@@ -483,12 +547,187 @@ fn unix_ms() -> u64 {
 }
 
 #[tauri::command]
-pub fn run_agent(
+pub async fn run_agent(
     state: State<'_, AppState>,
     request: RunAgentRequest,
 ) -> Result<AgentRunResponse, String> {
+    let mode_label = request.mode.trim().to_ascii_lowercase();
+    let inbox_write = is_inbox_write_intent(&request.goal);
+    if mode_label == "local" || inbox_write {
+        let data = state.lock()?;
+        let mut response = run_local_agent(&request.goal, &data, &request.selected_node_id)?;
+        if inbox_write && mode_label != "local" {
+            response.warnings.push(
+                "整理收件箱属于本地写操作，已自动切换为本地 Agent，不会交给在线多 Agent 生成报告。"
+                    .to_owned(),
+            );
+        }
+        return Ok(response);
+    }
+    let (data_snapshot, config) = {
+        let data = state.lock()?;
+        (data.clone(), data.llm.clone())
+    };
+    let key = api_key()?;
+    let Some(key) = key else {
+        let data = state.lock()?;
+        let mut local = run_local_agent(&request.goal, &data, &request.selected_node_id)?;
+        local.warnings.push(
+            "尚未配置在线模型，本次使用本地 Agent。请点击 Agent 面板顶部“模型”完成配置。"
+                .to_owned(),
+        );
+        local.mode = "local".to_owned();
+        return Ok(local);
+    };
+    let mode = AgentMode::parse(&mode_label);
+    let mut response = run_smart_agent(
+        &request.goal,
+        &request.selected_node_id,
+        mode,
+        &data_snapshot,
+        &config,
+        &key,
+    )
+    .await?;
+    let mut data = state.lock()?;
+    data.agent_runs.push(AgentRunRecord {
+        id: response.run_id.clone(),
+        goal: request.goal.clone(),
+        mode: response.mode.clone(),
+        summary: response.summary.clone(),
+        created_at: "刚刚".to_owned(),
+    });
+    if data.agent_runs.len() > 50 {
+        let excess = data.agent_runs.len() - 50;
+        data.agent_runs.drain(0..excess);
+    }
+    data.operations
+        .push(format!("Agent 完成「{}」：{}", request.goal, response.mode));
+    state.save(&data)?;
+    response.mode = response.mode.trim().to_owned();
+    Ok(response)
+}
+
+fn is_inbox_write_intent(goal: &str) -> bool {
+    let compact = goal
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect::<String>();
+    compact.contains("收件箱")
+        && ["整理", "挂载", "入库", "合并", "分类"]
+            .iter()
+            .any(|action| compact.contains(action))
+}
+
+#[tauri::command]
+pub fn llm_config_get(state: State<'_, AppState>) -> Result<LlmConfigPublic, String> {
     let data = state.lock()?;
-    run_local_agent(&request.goal, &data, &request.selected_node_id)
+    Ok(public_config(&data.llm))
+}
+
+#[tauri::command]
+pub fn llm_config_save(
+    state: State<'_, AppState>,
+    request: LlmConfigRequest,
+) -> Result<LlmConfigPublic, String> {
+    let base_url = request.base_url.trim().trim_end_matches('/').to_owned();
+    if !base_url.starts_with("https://") {
+        return Err("模型 Base URL 必须以 https:// 开头".to_owned());
+    }
+    let model = request.model.trim().to_owned();
+    if model.is_empty() || model.chars().count() > 120 {
+        return Err("模型名称不能为空且不能超过 120 个字符".to_owned());
+    }
+    if let Some(key) = request
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+    {
+        save_api_key(key)?;
+    }
+    let mut data = state.lock()?;
+    data.llm = LlmConfigRecord { base_url, model };
+    data.operations.push("在线模型配置已更新".to_owned());
+    let config = data.llm.clone();
+    state.save(&data)?;
+    drop(data);
+    Ok(public_config(&config))
+}
+
+#[tauri::command]
+pub fn llm_config_clear_key(state: State<'_, AppState>) -> Result<LlmConfigPublic, String> {
+    clear_api_key()?;
+    let data = state.lock()?;
+    let config = data.llm.clone();
+    Ok(public_config(&config))
+}
+
+#[tauri::command]
+pub async fn llm_test_connection(
+    state: State<'_, AppState>,
+    request: LlmConfigRequest,
+) -> Result<String, String> {
+    let stored = state.lock()?.llm.clone();
+    let config = LlmConfigRecord {
+        base_url: if request.base_url.trim().is_empty() {
+            stored.base_url
+        } else {
+            request.base_url.trim().trim_end_matches('/').to_owned()
+        },
+        model: if request.model.trim().is_empty() {
+            stored.model
+        } else {
+            request.model.trim().to_owned()
+        },
+    };
+    let key = match request
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(value) => value.to_owned(),
+        None => api_key()?.ok_or_else(|| "尚未保存 API Key".to_owned())?,
+    };
+    test_connection(&config, &key).await
+}
+
+#[tauri::command]
+pub fn external_agent_status() -> Vec<ExternalAgentStatus> {
+    external_agent_statuses()
+}
+
+#[tauri::command]
+pub fn sync_external_agent(
+    state: State<'_, AppState>,
+    request: ExternalAgentRequest,
+) -> Result<ExternalAgentStatus, String> {
+    let data = state.lock()?;
+    sync_external_knowledge(&request.agent_id, &data)
+}
+
+#[tauri::command]
+pub fn clear_external_agent(request: ExternalAgentRequest) -> Result<ExternalAgentStatus, String> {
+    crate::knowledge_exchange::clear_external_agent(&request.agent_id)
+}
+
+#[tauri::command]
+pub fn export_knowledge_capsule(
+    state: State<'_, AppState>,
+    request: CapsuleExportRequest,
+) -> Result<ExportDocument, String> {
+    let data = state.lock()?;
+    let node_ids = request
+        .node_id
+        .as_deref()
+        .map(|node_id| descendant_node_ids(&data, node_id));
+    let content = export_capsule(&data, node_ids.as_ref());
+    Ok(ExportDocument {
+        filename: format!("knowledge_capsule_{}.json", unix_ms()),
+        mime: "application/json;charset=utf-8".to_owned(),
+        content,
+    })
 }
 
 #[tauri::command]
@@ -826,6 +1065,7 @@ pub fn create_knowledge_point(
         char_count: definition.chars().count(),
         excerpt: truncate_text(definition, 280),
         location: format!("manual://{source_id}"),
+        content: definition.to_owned(),
     };
     data.sources.push(source);
     data.knowledge_points.push(KnowledgePointRecord {
@@ -928,9 +1168,11 @@ pub async fn ingest_poll(state: State<'_, AppState>) -> Result<IngestPollRespons
 
 #[tauri::command]
 pub fn reset_data(state: State<'_, AppState>) -> Result<AppSnapshot, String> {
-    let data = state.fresh_data()?;
+    let mut data = state.fresh_data()?;
+    data.llm = state.lock()?.llm.clone();
     state.save(&data)?;
-    let snapshot = snapshot(&data, None);
+    let mut snapshot = snapshot(&data, None);
+    snapshot.service.model_connected = api_key().ok().flatten().is_some();
     let mut guard = state.lock()?;
     *guard = data;
     Ok(snapshot)
@@ -1155,8 +1397,12 @@ fn escape_xml(value: &str) -> String {
 
 fn load_data(path: &Path) -> Option<StoreData> {
     let bytes = fs::read(path).ok()?;
-    let data: StoreData = serde_json::from_slice(&bytes).ok()?;
-    if data.version == 2 { Some(data) } else { None }
+    let mut data: StoreData = serde_json::from_slice(&bytes).ok()?;
+    if !(2..=3).contains(&data.version) {
+        return None;
+    }
+    data.version = 3;
+    Some(data)
 }
 
 fn browser_file_name(url: &str) -> String {
@@ -1183,6 +1429,7 @@ fn content_type_for_path(path: &Path) -> Option<String> {
     {
         "html" | "htm" => Some("text/html".to_owned()),
         "md" | "markdown" | "txt" => Some("text/markdown".to_owned()),
+        "json" => Some("application/json".to_owned()),
         "pdf" => Some("application/pdf".to_owned()),
         "docx" => Some(
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document".to_owned(),
@@ -1200,10 +1447,24 @@ fn parse_local_paths(paths: Vec<PathBuf>, mut errors: Vec<String>) -> PickParseR
             .unwrap_or("unnamed")
             .to_owned();
         match fs::read(&path) {
-            Ok(bytes) if bytes.len() > 30 * 1024 * 1024 => {
-                errors.push(format!("{name} 超过 30 MB"));
+            Ok(bytes)
+                if bytes.len()
+                    > (if name.to_ascii_lowercase().ends_with(".json") {
+                        50 * 1024 * 1024
+                    } else {
+                        30 * 1024 * 1024
+                    }) =>
+            {
+                errors.push(format!("{name} 超过允许大小"));
             }
             Ok(bytes) => {
+                if name.to_ascii_lowercase().ends_with(".json") && looks_like_capsule(&bytes) {
+                    match crate::knowledge_exchange::parse_capsule_file(&bytes, &name) {
+                        Ok(mut items) => previews.append(&mut items),
+                        Err(error) => errors.push(error),
+                    }
+                    continue;
+                }
                 let request = ParseFileRequest {
                     name,
                     bytes,
@@ -1249,6 +1510,7 @@ fn commit_one(
         char_count: preview.char_count,
         excerpt: preview.excerpt.clone(),
         location: preview.source_location,
+        content: preview.content.clone(),
     };
     let mut imported = 0usize;
     for candidate in preview
@@ -1324,6 +1586,7 @@ mod tests {
             char_count: 100,
             excerpt: "测试主题用于验证导出。".to_owned(),
             location: "notes.md".to_owned(),
+            content: "测试主题用于验证导出。".to_owned(),
         });
         data.knowledge_points.push(KnowledgePointRecord {
             id: "kp-test".to_owned(),
@@ -1384,6 +1647,14 @@ mod tests {
             gap: false,
         });
         assert!(validate_node_title(&data, "root-personal", "同名", None).is_err());
+    }
+
+    #[test]
+    fn inbox_write_intent_is_routed_to_local_agent() {
+        assert!(is_inbox_write_intent("整理收件箱到当前节点"));
+        assert!(is_inbox_write_intent(" 把收件箱内容 挂载 到当前节点 "));
+        assert!(!is_inbox_write_intent("分析收件箱中的内容"));
+        assert!(!is_inbox_write_intent("整理当前知识树"));
     }
 
     #[test]

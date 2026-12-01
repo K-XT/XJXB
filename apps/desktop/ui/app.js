@@ -26,6 +26,11 @@ const state = {
   treeOpen: true,
   agentOpen: true,
   agentBusy: false,
+  llm: {
+    baseUrl: "https://api.deepseek.com/v1",
+    model: "deepseek-chat",
+    configured: false,
+  },
   ingest: null,
   ingestPollBusy: false,
   ingestTimer: null,
@@ -35,7 +40,7 @@ const state = {
       role: "assistant",
       initial: true,
       summary:
-        "桌面宿主、Rust 解析器和浏览器采集通道已经接通。我可以读取本地知识树、检查收件箱、生成执行轨迹；涉及 WorkBuddy 模型的语义合并会明确标为待接入。",
+        "我可以直接使用当前本地知识树和来源资料。配置在线模型后，可执行单 Agent 回答或多 Agent 分工汇总；不配置时仍可使用本地整理策略。",
     },
   ],
 };
@@ -83,6 +88,8 @@ const ICONS = {
   "git-branch":
     '<circle cx="6" cy="3" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="6" cy="21" r="2"/><path d="M6 5v14M18 8a4 4 0 0 1-4 4H6"/>',
   "more-horizontal": '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  settings:
+    '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.38a2 2 0 0 0-.73-2.73l-.15-.09a2 2 0 0 1-1-1.74v-.51a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
   pencil: '<path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/>',
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
   "trash-2": '<path d="M3 6h18M8 6V4h8v2M19 6l-1 15H6L5 6M10 11v5M14 11v5"/>',
@@ -201,6 +208,7 @@ async function boot() {
   renderLoading();
   try {
     await refresh(false);
+    await refreshLlmConfig();
     await refreshIngestStatus();
     startIngestPolling();
   } catch (error) {
@@ -218,6 +226,20 @@ async function refresh(preserveSelection = true) {
     ancestorsOf(state.selectedNodeId).forEach((node) => state.expanded.add(node.id));
   }
   renderAll();
+}
+
+async function refreshLlmConfig() {
+  try {
+    state.llm = await invoke("llm_config_get");
+  } catch (error) {
+    state.llm = {
+      baseUrl: "https://api.deepseek.com/v1",
+      model: "deepseek-chat",
+      configured: false,
+      error: formatError(error),
+    };
+  }
+  if (state.data) renderAll();
 }
 
 function restorePreferences() {
@@ -357,6 +379,12 @@ function renderAll() {
   document.getElementById("inboxBadge").textContent = String(state.data.stats.inboxCount);
   document.getElementById("sourceCount").textContent = String(state.data.stats.sourceCount);
   document.getElementById("knowledgeCount").textContent = String(state.data.stats.knowledgeCount);
+  document.getElementById("agentRuntimeStatus").textContent = state.llm.configured
+    ? "在线模型 · 多 Agent 可用"
+    : "本地策略 · 可配置模型";
+  document.getElementById("quickOrganizeLabel").textContent = state.data.previews.length
+    ? "整理收件箱"
+    : "分析已有知识";
   renderTree();
   renderContent();
   renderAgentMessages();
@@ -498,6 +526,7 @@ function renderKnowledge() {
     .join("");
   const allKnowledge = knowledgeForNode(node.id);
   const directKnowledge = state.data.knowledgePoints.filter((kp) => kp.nodeId === node.id);
+  const inboxCount = state.data.previews.length;
   const sourceIds = new Set(allKnowledge.map((kp) => kp.sourceId));
   const sources = state.data.sources.filter((source) => sourceIds.has(source.id));
   const gapMarkup = node.gap
@@ -522,7 +551,7 @@ function renderKnowledge() {
         <button class="button" type="button" data-action="export">${icon("download")}导出</button>
         <button class="icon-button" type="button" data-action="scan-gaps" aria-label="扫描知识缺口" title="扫描知识缺口">${icon("alert-circle")}</button>
         <button class="icon-button" type="button" data-action="node-menu" aria-label="管理当前节点" title="管理当前节点">${icon("more-horizontal")}</button>
-        <button class="button primary" type="button" data-action="ask-organize">${icon("sparkles")}开始整理</button>
+        <button class="button primary" type="button" data-action="ask-organize" title="${inboxCount ? "整理收件箱中的待处理内容" : "使用多 Agent 分析并整理当前已有知识"}">${icon("sparkles")}${inboxCount ? "整理收件箱" : "分析已有知识"}</button>
       </div>
     </header>
     ${gapMarkup}
@@ -825,19 +854,29 @@ function renderAgentMessages() {
         <div class="agent-message">
           <span class="message-avatar">${icon("sparkles", 14)}</span>
           <div class="message-bubble">
-            <p>${escapeHtml(result.summary)}</p>
+            <div class="agent-answer">${escapeHtml(result.summary)}</div>
+            ${
+              result.warnings?.length
+                ? `<div class="agent-warning-list">${result.warnings.map((warning) => `<span>${escapeHtml(warning)}</span>`).join("")}</div>`
+                : ""
+            }
             ${
               result.plan?.length
                 ? `<div class="agent-plan">
                     <div class="agent-plan-title">执行计划 · ${escapeHtml(result.state)}</div>
-                    <ol>${result.plan.map((step) => `<li>${escapeHtml(step.intent)}</li>`).join("")}</ol>
+                    <ol>${result.plan
+                      .map(
+                        (step) =>
+                          `<li>${step.role ? `<strong>${escapeHtml(step.role)}</strong> · ` : ""}${escapeHtml(step.intent)}</li>`,
+                      )
+                      .join("")}</ol>
                   </div>`
                 : ""
             }
             ${
               result.steps?.length
                 ? `<details class="agent-steps" open>
-                    <summary>▸ 本地执行轨迹 · ${result.steps.length} 步</summary>
+                    <summary>▸ Agent 执行轨迹 · ${result.steps.length} 步</summary>
                     <div class="step-list">
                       ${result.steps
                         .map(
@@ -1027,6 +1066,12 @@ function handleDelegatedClick(event) {
     return;
   }
   if (action === "ask-organize") {
+    if (!state.data.previews.length) {
+      startExistingKnowledgeAnalysis();
+      return;
+    }
+    const modeSelect = document.getElementById("agentMode");
+    if (modeSelect) modeSelect.value = "local";
     agentInput.value = "整理收件箱到当前节点";
     state.agentOpen = true;
     applyPanelState();
@@ -1039,6 +1084,38 @@ function handleDelegatedClick(event) {
   }
   if (action === "export-format") {
     downloadExport(actionElement.dataset.format);
+    return;
+  }
+  if (action === "export-capsule") {
+    downloadExport("capsule");
+    return;
+  }
+  if (action === "llm-settings") {
+    void openLlmSettings();
+    return;
+  }
+  if (action === "save-llm") {
+    void saveLlmSettings();
+    return;
+  }
+  if (action === "test-llm") {
+    void testLlmSettings();
+    return;
+  }
+  if (action === "clear-llm-key") {
+    void clearLlmKey();
+    return;
+  }
+  if (action === "preset-llm") {
+    applyLlmPreset(actionElement.dataset.provider);
+    return;
+  }
+  if (action === "sync-external") {
+    void syncExternalAgent(actionElement.dataset.agentId);
+    return;
+  }
+  if (action === "clear-external") {
+    void clearExternalAgent(actionElement.dataset.agentId);
     return;
   }
   if (action === "scan-gaps") {
@@ -1496,6 +1573,10 @@ function openExportDialog() {
               <strong>OPML</strong>
               <span>只导出知识树结构，可导入 XMind、幕布等大纲工具。</span>
             </button>
+            <button class="export-option" type="button" data-action="export-format" data-format="capsule">
+              <strong>Nexus 知识胶囊</strong>
+              <span>导出当前分支的来源原文和知识点，可重新导入或交给其它 Agent。</span>
+            </button>
           </div>
         </div>
         <footer class="modal-actions"><button class="button" type="button" data-action="close-modal">取消</button></footer>
@@ -1507,9 +1588,14 @@ function openExportDialog() {
 async function downloadExport(format) {
   const node = selectedNode();
   try {
-    const documentData = await invoke("export_tree", {
-      request: { format, nodeId: node?.id || null },
-    });
+    const documentData =
+      format === "capsule"
+        ? await invoke("export_knowledge_capsule", {
+            request: { nodeId: node?.id || null },
+          })
+        : await invoke("export_tree", {
+            request: { format, nodeId: node?.id || null },
+          });
     const blob = new Blob([documentData.content], { type: documentData.mime });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
@@ -1520,7 +1606,9 @@ async function downloadExport(format) {
     link.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     closeModal();
-    showToast(`已生成 ${format === "markdown" ? "Markdown" : "OPML"} 导出文件`, "success");
+    const label =
+      format === "markdown" ? "Markdown" : format === "opml" ? "OPML" : "知识胶囊";
+    showToast(`已生成 ${label} 导出文件`, "success");
   } catch (error) {
     showToast(formatError(error), "error");
   }
@@ -1674,8 +1762,9 @@ async function handleFiles(fileList) {
   const files = [...(fileList || [])];
   if (!files.length) return;
   for (const file of files) {
-    if (file.size > 30 * 1024 * 1024) {
-      showToast(`${file.name} 超过 30 MB，已跳过`, "error");
+    const limit = file.name.toLowerCase().endsWith(".json") ? 50 : 30;
+    if (file.size > limit * 1024 * 1024) {
+      showToast(`${file.name} 超过 ${limit} MB，已跳过`, "error");
       continue;
     }
     showToast(`正在本地解析 ${file.name}…`);
@@ -1725,7 +1814,7 @@ function openPreview(previewId) {
         <header class="modal-head">
           <div>
             <h2 id="previewTitle">${escapeHtml(preview.title)}</h2>
-            <p>${escapeHtml(preview.fileName)} · 本地解析结果，确认后才会写入知识树</p>
+            <p>${escapeHtml(preview.fileName)} · 直接入库会立即挂载；留在收件箱后可交给 Agent 整理</p>
           </div>
           <button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
         </header>
@@ -1776,8 +1865,8 @@ function openPreview(previewId) {
           </div>
         </div>
         <footer class="modal-actions">
-          <button class="button ghost" type="button" data-action="close-modal">稍后处理</button>
-          <button class="button primary" type="button" data-action="commit-preview" data-preview-id="${escapeHtml(preview.id)}">${icon("check")}确认入库</button>
+          <button class="button ghost" type="button" data-action="close-modal">留在收件箱</button>
+          <button class="button primary" type="button" data-action="commit-preview" data-preview-id="${escapeHtml(preview.id)}">${icon("check")}确认并直接入库</button>
         </footer>
       </section>
     </div>
@@ -1805,10 +1894,16 @@ async function commitPreview(previewId) {
     closeModal();
     renderAll();
     document.getElementById("contentPane").scrollTop = 0;
-    showToast(`已入库 ${candidateIds.length} 个知识点`, "success");
+    state.messages.push({
+      role: "assistant",
+      initial: true,
+      summary: `已将 ${candidateIds.length} 个知识点直接挂到「${nodeById(nodeId)?.title || "当前节点"}」。内容已经进入知识树，收件箱不会保留；如需继续整理已有知识，请点击右上角“分析已有知识”。`,
+    });
+    renderAgentMessages();
+    showToast(`已直接入库 ${candidateIds.length} 个知识点`, "success");
   } catch (error) {
     button.disabled = false;
-    button.textContent = "确认入库";
+    button.textContent = "确认并直接入库";
     showToast(formatError(error), "error");
   }
 }
@@ -1892,14 +1987,42 @@ async function submitAgent(event) {
   if (!text || state.agentBusy) return;
   const selected = selectedNode();
   if (!selected) return;
+  const modeSelect = document.getElementById("agentMode");
+  const inboxWrite = isInboxWriteIntent(text);
+  if (inboxWrite && modeSelect) modeSelect.value = "local";
   state.messages.push({ role: "user", text });
-  state.agentBusy = true;
   agentInput.value = "";
   agentInput.style.height = "";
+  if (inboxWrite && !state.data.previews.length) {
+    state.messages.push({
+      role: "assistant",
+      result: {
+        runId: "local-empty-inbox",
+        state: "done",
+        termination: "GoalReached",
+        summary:
+          "收件箱为空，无需整理。请先点击左下角「采集收件箱」导入 PDF、Word、Markdown、HTML 或 JSON；导入成功后再执行整理。",
+        plan: [],
+        steps: [],
+        canApply: false,
+        applyLabel: "",
+        mode: "local",
+        warnings: ["整理收件箱属于本地写操作，不会调用在线多 Agent。"],
+      },
+    });
+    renderAgentMessages();
+    showToast("收件箱为空，没有需要整理的内容", "success");
+    return;
+  }
+  state.agentBusy = true;
   renderAgentMessages();
   try {
     const result = await invoke("run_agent", {
-      request: { goal: text, selectedNodeId: selected.id },
+      request: {
+        goal: text,
+        selectedNodeId: selected.id,
+        mode: modeSelect?.value || "auto",
+      },
     });
     state.messages.push({ role: "assistant", result });
   } catch (error) {
@@ -1916,6 +2039,37 @@ async function submitAgent(event) {
     state.agentBusy = false;
     renderAgentMessages();
   }
+}
+
+function isInboxWriteIntent(text) {
+  const compact = text.replace(/\s+/g, "");
+  return (
+    compact.includes("收件箱") &&
+    ["整理", "挂载", "入库", "合并", "分类"].some((action) =>
+      compact.includes(action),
+    )
+  );
+}
+
+function startExistingKnowledgeAnalysis() {
+  const node = selectedNode();
+  if (!node) return;
+  if (!state.llm.configured) {
+    showToast("配置在线模型后才能分析已有知识结构", "error");
+    void openLlmSettings();
+    return;
+  }
+  const knowledgeCount = knowledgeForNode(node.id).length;
+  if (!knowledgeCount) {
+    showToast("当前分支没有可分析的知识点，请先采集或新建知识点", "error");
+    return;
+  }
+  const modeSelect = document.getElementById("agentMode");
+  if (modeSelect) modeSelect.value = "multi";
+  agentInput.value = `请整理当前「${node.title}」分支已有的 ${knowledgeCount} 个知识点：先识别重复、冲突和资料缺口，再按清晰主题提出 3–6 个子节点，并列出每个知识点应归属的节点、理由和需要保留的来源。输出一份可审核的知识树重组方案，不要声称已经修改知识树。`;
+  state.agentOpen = true;
+  applyPanelState();
+  document.getElementById("agentForm").requestSubmit();
 }
 
 function openApplyConfirmation() {
@@ -1994,6 +2148,195 @@ async function rateReview(rating) {
   }
 }
 
+async function openLlmSettings() {
+  let config = state.llm;
+  let agents = [];
+  try {
+    config = await invoke("llm_config_get");
+    state.llm = config;
+    agents = await invoke("external_agent_status");
+  } catch (error) {
+    showToast(formatError(error), "error");
+  }
+  const agentCards = agents.length
+    ? agents
+        .map(
+          (agent) => `
+            <div class="status-item ${agent.ready ? "" : "offline"}">
+              <span class="status-item-icon">${icon(agent.synced ? "check-circle" : "bot")}</span>
+              <div>
+                <strong>${escapeHtml(agent.name)}</strong>
+                <span>${agent.ready
+                  ? agent.synced
+                    ? "已写入星际学伴知识块"
+                    : "已检测到安装，尚未同步"
+                  : escapeHtml(agent.error || "未检测到安装")}</span>
+              </div>
+              <button class="button compact ${agent.synced ? "ghost" : ""}" type="button"
+                data-action="${agent.synced ? "clear-external" : "sync-external"}"
+                data-agent-id="${escapeHtml(agent.agentId)}" ${agent.ready ? "" : "disabled"}>
+                ${agent.synced ? "清理" : "同步"}
+              </button>
+            </div>`,
+        )
+        .join("")
+    : `<p class="source-excerpt">没有检测到可同步的外部 Agent。内部 Agent 不依赖这些目录。</p>`;
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop">
+      <section class="modal" role="dialog" aria-modal="true" aria-labelledby="llmTitle">
+        <header class="modal-head">
+          <div>
+            <h2 id="llmTitle">模型与 Agent 设置</h2>
+            <p>API Key 保存到系统凭据库，不写入本地项目数据。</p>
+          </div>
+          <button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
+        </header>
+        <div class="modal-body">
+          <div class="gap-banner">
+            <span>${icon(config.configured ? "check-circle" : "alert-circle")}</span>
+            <div>
+              <strong>${config.configured ? "在线模型已配置" : "当前使用本地 Agent"}</strong>
+              <p>支持 OpenAI 兼容的 /chat/completions 接口。默认预设为 DeepSeek。</p>
+            </div>
+          </div>
+          <div class="detail-grid">
+            <div class="form-field">
+              <label for="llmBaseUrl">Base URL</label>
+              <input id="llmBaseUrl" type="url" value="${escapeHtml(config.baseUrl || "https://api.deepseek.com/v1")}" placeholder="https://api.deepseek.com/v1">
+            </div>
+            <div class="form-field">
+              <label for="llmModel">模型名称</label>
+              <input id="llmModel" type="text" value="${escapeHtml(config.model || "deepseek-chat")}" placeholder="deepseek-chat">
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="llmApiKey">API Key ${config.configured ? "（已保存，留空则不修改）" : ""}</label>
+            <input id="llmApiKey" type="password" autocomplete="off" placeholder="${config.configured ? "••••••••••••" : "输入 API Key"}">
+          </div>
+          <div class="provider-presets">
+            <button type="button" data-action="preset-llm" data-provider="deepseek">DeepSeek</button>
+            <button type="button" data-action="preset-llm" data-provider="openai">OpenAI</button>
+            <button type="button" data-action="preset-llm" data-provider="qwen">通义千问</button>
+          </div>
+          <div class="llm-actions">
+            <button class="button primary" type="button" data-action="save-llm">${icon("check")}保存配置</button>
+            <button class="button" type="button" data-action="test-llm">${icon("link")}测试连接</button>
+            ${config.configured ? `<button class="button ghost" type="button" data-action="clear-llm-key">清除 Key</button>` : ""}
+          </div>
+          <div class="section-bar" style="margin-top:18px">
+            <div>
+              <h2>外部 Agent 兼容同步</h2>
+              <p>可选功能；内部 Agent 直接读取本地知识，不需要这些同步。</p>
+            </div>
+          </div>
+          <div class="status-list">${agentCards}</div>
+          <div class="llm-actions" style="margin-top:12px">
+            <button class="button" type="button" data-action="export-capsule">${icon("download")}导出知识胶囊</button>
+          </div>
+        </div>
+        <footer class="modal-actions">
+          <button class="button primary" type="button" data-action="close-modal">完成</button>
+        </footer>
+      </section>
+    </div>
+  `;
+}
+
+function llmFormRequest() {
+  return {
+    baseUrl: document.getElementById("llmBaseUrl")?.value.trim() || "",
+    model: document.getElementById("llmModel")?.value.trim() || "",
+    apiKey: document.getElementById("llmApiKey")?.value.trim() || null,
+  };
+}
+
+async function saveLlmSettings() {
+  const button = modalRoot.querySelector("[data-action='save-llm']");
+  if (button) button.disabled = true;
+  try {
+    state.llm = await invoke("llm_config_save", { request: llmFormRequest() });
+    renderAll();
+    showToast("模型配置已保存", "success");
+    await openLlmSettings();
+  } catch (error) {
+    if (button) button.disabled = false;
+    showToast(formatError(error), "error");
+  }
+}
+
+async function testLlmSettings() {
+  const button = modalRoot.querySelector("[data-action='test-llm']");
+  if (button) {
+    button.disabled = true;
+    button.textContent = "正在测试…";
+  }
+  try {
+    const result = await invoke("llm_test_connection", { request: llmFormRequest() });
+    try {
+      state.llm = await invoke("llm_config_save", { request: llmFormRequest() });
+      renderAll();
+      await openLlmSettings();
+      showToast(`连接成功，配置已保存：${truncate(result, 60)}`, "success");
+    } catch (saveError) {
+      showToast(`连接成功，但保存配置失败：${formatError(saveError)}`, "error");
+    }
+  } catch (error) {
+    showToast(`连接失败：${formatError(error)}`, "error");
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.innerHTML = `${icon("link")}测试连接`;
+    }
+  }
+}
+
+async function clearLlmKey() {
+  try {
+    state.llm = await invoke("llm_config_clear_key");
+    renderAll();
+    showToast("API Key 已从系统凭据库删除", "success");
+    await openLlmSettings();
+  } catch (error) {
+    showToast(formatError(error), "error");
+  }
+}
+
+function applyLlmPreset(provider) {
+  const presets = {
+    deepseek: ["https://api.deepseek.com/v1", "deepseek-chat"],
+    openai: ["https://api.openai.com/v1", "gpt-4o-mini"],
+    qwen: [
+      "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "qwen-plus",
+    ],
+  };
+  const preset = presets[provider];
+  if (!preset) return;
+  document.getElementById("llmBaseUrl").value = preset[0];
+  document.getElementById("llmModel").value = preset[1];
+  showToast(`已填入 ${provider} 预设，请补充 API Key`, "success");
+}
+
+async function syncExternalAgent(agentId) {
+  try {
+    await invoke("sync_external_agent", { request: { agentId } });
+    showToast("外部 Agent 知识已同步", "success");
+    await openLlmSettings();
+  } catch (error) {
+    showToast(formatError(error), "error");
+  }
+}
+
+async function clearExternalAgent(agentId) {
+  try {
+    await invoke("clear_external_agent", { request: { agentId } });
+    showToast("外部 Agent 知识标记已清理", "success");
+    await openLlmSettings();
+  } catch (error) {
+    showToast(formatError(error), "error");
+  }
+}
+
 function openStatus() {
   const service = state.data.service;
   const ingest = state.ingest || {};
@@ -2045,9 +2388,10 @@ function openStatus() {
               <span class="status-item-icon">${icon("link")}</span>
               <div><strong>浏览器采集</strong><span>${ingest.ready ? `运行中 · 127.0.0.1:${ingest.port} · 已接收 ${ingest.received || 0} 次` : "未运行"}</span></div>
             </div>
-            <div class="status-item offline">
-              <span class="status-item-icon">${icon("alert-circle")}</span>
-              <div><strong>WorkBuddy 云桥</strong><span>尚未配置，语义抽取质量与云端合并能力待接通</span></div>
+            <div class="status-item ${state.llm.configured ? "" : "offline"}">
+              <span class="status-item-icon">${icon(state.llm.configured ? "check-circle" : "bot")}</span>
+              <div><strong>内置模型 Agent</strong><span>${state.llm.configured ? `${escapeHtml(state.llm.model)} · 多 Agent 可用` : "未配置在线模型，当前使用本地策略"}</span></div>
+              <button class="button compact" type="button" data-action="llm-settings">配置</button>
             </div>
           </div>
           <p class="source-excerpt" style="margin-top:14px">${escapeHtml(service.message)}</p>
@@ -2055,6 +2399,7 @@ function openStatus() {
         </div>
         <footer class="modal-actions">
           <button class="button ghost" type="button" data-action="open-reset">重置本地数据</button>
+          <button class="button" type="button" data-action="export-capsule">${icon("download")}导出知识胶囊</button>
           <button class="button" type="button" data-action="restart-ingest">${icon("refresh")}重新生成通道</button>
           <button class="button primary" type="button" data-action="close-modal">知道了</button>
         </footer>

@@ -14,8 +14,8 @@
 | --- | --- |
 | 业务语言 | **Rust**（edition 2024） |
 | 形态 | Tauri v2 桌面 / 移动 + MV3 插件 |
-| 后端 | **仅 WorkBuddy 云服务**（Database / Auth / Storage / LLM），无自建服务 |
-| 模型 | 只经云服务 SDK，消耗账号积分，**无 API Key** |
+| 后端 | 本地工作台 + 可选在线模型；无自建服务 |
+| 模型 | v0.2.0 支持 OpenAI 兼容 API，Key 仅存系统凭据库 |
 | 核心 | `sc-agent` 运行时 + 15 个工具；不是固定管线 |
 
 读的顺序（约 40 分钟）：`project-overview.md` → 本文 §2–§5 → `architecture.md` → `development.md` → 按需查 `design.md` / `user-guide.md`。`todo.md` 每天开工前看一眼。
@@ -26,7 +26,7 @@
 
 | # | 红线 | 违反后果 | 检查方式 |
 | --- | --- | --- | --- |
-| **R1** | 模型调用只能经 `ui/bridge/bridge.js` 里的官方 SDK，不得直连任何模型厂商、不得手拼 `/.cloud/llm/*`、不得引入第二个模型通道 | 服务端 Origin 校验必然拒绝；且违反平台约束 | `rg "createWorkBuddyCloud" --glob '!bridge.js'` 必须为空 |
+| **R1** | 直接模型调用必须集中在 `apps/desktop/src/llm.rs`；API Key 不得进入日志、提示词或桌面数据文件 | 凭据泄露或出现不可审计模型通道 | `rg "chat/completions" --glob '!llm.rs'` 必须为空 |
 | **R2** | 采集四入口不删不减：插件 / 移动端系统分享 / 本地文件 / 截图 OCR | 产品范围被破坏，与已确认方案冲突 | 改动 `apps/extension`、`apps/mobile`、`sc-ingest` 时自查 |
 | **R3** | Agent 不得绕过工具层直接写库 | 失去回放、撤销、审计能力 | `sc-agent` 的依赖里不应出现 `sc-store` 的写方法 |
 | **R4** | 不得引入 Node 工具链、第二个前端框架、第二门业务语言 | 破坏"Rust 单一语言"约束 | `package.json` 只能存在于 `apps/extension` |

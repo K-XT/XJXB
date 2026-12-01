@@ -99,18 +99,23 @@
               </span>
               <div>
                 <h2>星伴 Agent</h2>
-                <p><span class="status-dot"></span> 本地策略 · 可执行</p>
+                <p><span class="status-dot"></span> <span id="agentRuntimeStatus">本地策略 · 可执行</span></p>
               </div>
             </div>
-            <button id="collapseAgent" class="icon-button small" type="button" aria-label="收起 Agent" title="收起 Agent">
-              <span data-icon="chevron-right"></span>
-            </button>
+            <div class="agent-heading-actions">
+              <button class="icon-button small" type="button" data-action="llm-settings" aria-label="模型设置" title="模型设置">
+                <span data-icon="settings"></span>
+              </button>
+              <button id="collapseAgent" class="icon-button small" type="button" aria-label="收起 Agent" title="收起 Agent">
+                <span data-icon="chevron-right"></span>
+              </button>
+            </div>
           </div>
 
           <div id="agentMessages" class="agent-messages" aria-live="polite"></div>
 
           <div class="quick-prompts" aria-label="快捷指令">
-            <button type="button" data-prompt="整理收件箱到当前节点">整理收件箱</button>
+            <button type="button" data-action="ask-organize"><span id="quickOrganizeLabel">整理收件箱</span></button>
             <button type="button" data-prompt="检查今天该复习哪些卡片">今日复习</button>
             <button type="button" data-prompt="找出当前分支里缺失的知识">查找缺口</button>
           </div>
@@ -119,7 +124,15 @@
             <label for="agentInput" class="sr-only">告诉 Agent 要做什么</label>
             <textarea id="agentInput" rows="2" placeholder="告诉我要什么结果，不用写步骤…"></textarea>
             <div class="composer-footer">
-              <span>Enter 发送 · Shift Enter 换行</span>
+              <div class="composer-options">
+                <select id="agentMode" aria-label="Agent 模式">
+                  <option value="auto">自动</option>
+                  <option value="single">单 Agent</option>
+                  <option value="multi">多 Agent</option>
+                  <option value="local">本地</option>
+                </select>
+                <span>Enter 发送 · Shift Enter 换行</span>
+              </div>
               <button id="sendAgent" class="send-button" type="submit" aria-label="发送给 Agent">
                 <span data-icon="arrow-up"></span>
               </button>
@@ -132,11 +145,11 @@
         <div class="drop-card">
           <span class="drop-icon"><span data-icon="upload-cloud"></span></span>
           <h2>放下文件，交给本地解析器</h2>
-          <p>支持 HTML、Markdown、PDF、DOCX，单文件最大 30 MB</p>
+          <p>支持 HTML、Markdown、JSON、Nexus 胶囊、PDF、DOCX；JSON/胶囊最大 50 MB</p>
         </div>
       </div>
 
-      <input id="fileInput" type="file" hidden multiple accept=".html,.htm,.md,.markdown,.txt,.pdf,.docx">
+      <input id="fileInput" type="file" hidden multiple accept=".html,.htm,.md,.markdown,.txt,.json,.pdf,.docx">
       <div id="modalRoot"></div>
       <div id="toastRoot" class="toast-root" aria-live="polite"></div>
     </div>

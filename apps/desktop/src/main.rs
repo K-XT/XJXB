@@ -1,7 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent_demo;
+mod agent_smart;
 mod commands;
+mod knowledge_exchange;
+mod llm;
 mod model;
 
 use std::path::PathBuf;
@@ -9,10 +12,12 @@ use std::path::PathBuf;
 use tauri::Manager;
 
 use crate::commands::{
-    AppState, bootstrap, commit_all_previews, commit_preview, create_knowledge_point, create_node,
-    data_path_for, delete_node, dismiss_preview, export_tree, ingest_poll, ingest_status,
-    move_node, parse_file, pick_files_and_parse, rate_review, rename_node, reset_data,
-    restart_ingest, run_agent, scan_gaps,
+    AppState, bootstrap, clear_external_agent, commit_all_previews, commit_preview,
+    create_knowledge_point, create_node, data_path_for, delete_node, dismiss_preview,
+    export_knowledge_capsule, export_tree, external_agent_status, ingest_poll, ingest_status,
+    llm_config_clear_key, llm_config_get, llm_config_save, llm_test_connection, move_node,
+    parse_file, pick_files_and_parse, rate_review, rename_node, reset_data, restart_ingest,
+    run_agent, scan_gaps, sync_external_agent,
 };
 
 fn demo_dir_from_args() -> Option<PathBuf> {
@@ -63,7 +68,15 @@ fn main() {
             rename_node,
             move_node,
             delete_node,
-            reset_data
+            reset_data,
+            llm_config_get,
+            llm_config_save,
+            llm_config_clear_key,
+            llm_test_connection,
+            export_knowledge_capsule,
+            external_agent_status,
+            sync_external_agent,
+            clear_external_agent
         ])
         .run(tauri::generate_context!())
         .expect("Tauri application failed to start");
