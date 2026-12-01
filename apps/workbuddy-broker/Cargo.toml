@@ -1,0 +1,20 @@
+[package]
+name = "workbuddy-broker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "WorkBuddy OAuth token broker and API proxy"
+
+[dependencies]
+axum = "0.8.9"
+getrandom = "0.4.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.45.1", features = ["net", "rt-multi-thread", "sync", "time"] }
+url = "2.5"
+
+[lints]
+workspace = true

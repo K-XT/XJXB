@@ -96,6 +96,14 @@ pub struct LlmConfigRecord {
     pub model: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkBuddyConfigRecord {
+    pub broker_url: String,
+    #[serde(default)]
+    pub model: String,
+}
+
 impl Default for LlmConfigRecord {
     fn default() -> Self {
         Self {
@@ -141,6 +149,8 @@ pub struct StoreData {
     pub operations: Vec<String>,
     #[serde(default)]
     pub llm: LlmConfigRecord,
+    #[serde(default)]
+    pub workbuddy: WorkBuddyConfigRecord,
     #[serde(default)]
     pub agent_runs: Vec<AgentRunRecord>,
 }
@@ -267,6 +277,7 @@ pub fn empty_data() -> StoreData {
         reviews: Vec::new(),
         operations: vec!["本地工作台已初始化".to_owned()],
         llm: LlmConfigRecord::default(),
+        workbuddy: WorkBuddyConfigRecord::default(),
         agent_runs: Vec::new(),
     }
 }
@@ -327,6 +338,7 @@ fn demo_data(framework: &str, article: &[u8]) -> StoreData {
         reviews,
         operations: vec!["外部演示样本已初始化".to_owned()],
         llm: LlmConfigRecord::default(),
+        workbuddy: WorkBuddyConfigRecord::default(),
         agent_runs: Vec::new(),
     }
 }
@@ -384,10 +396,11 @@ pub fn snapshot(data: &StoreData, selected_node_id: Option<String>) -> AppSnapsh
             mode: data.mode.clone(),
             model_connected: false,
             message: if data.mode == "本地演示" {
-                "演示样本来自外部目录；Rust 解析与本地工作台已接通，WorkBuddy 云桥尚未接入。"
+                "演示样本来自外部目录；Rust 解析与本地工作台已接通，WorkBuddy 账号通道需在设置中连接。"
                     .to_owned()
             } else {
-                "Rust 解析、本地知识库与浏览器采集通道已接通；WorkBuddy 云桥尚未接入。".to_owned()
+                "Rust 解析、本地知识库与浏览器采集通道已接通；WorkBuddy 账号通道需在设置中连接。"
+                    .to_owned()
             },
             version: env!("CARGO_PKG_VERSION").to_owned(),
         },

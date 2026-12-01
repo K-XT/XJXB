@@ -31,6 +31,23 @@ const state = {
     model: "deepseek-chat",
     configured: false,
   },
+  workbuddy: {
+    brokerUrl: "",
+    model: "",
+    connected: false,
+    balanceAvailable: false,
+    message: "通过自建 OAuth Broker 连接 WorkBuddy 账号。",
+  },
+  workbuddyProfile: null,
+  workbuddyResult: null,
+  workbuddyQr: null,
+  workbuddyQrStatus: "",
+  workbuddyQrTimer: null,
+  workbuddyQrBusy: false,
+  workbuddyModels: [],
+  workbuddyExtractionBusy: false,
+  workbuddySuggestedNodes: [],
+  workbuddySuggestedPreviewId: null,
   ingest: null,
   ingestPollBusy: false,
   ingestTimer: null,
@@ -209,6 +226,7 @@ async function boot() {
   try {
     await refresh(false);
     await refreshLlmConfig();
+    await refreshWorkBuddyStatus();
     await refreshIngestStatus();
     startIngestPolling();
   } catch (error) {
@@ -240,6 +258,25 @@ async function refreshLlmConfig() {
     };
   }
   if (state.data) renderAll();
+}
+
+async function refreshWorkBuddyStatus() {
+  try {
+    state.workbuddy = await invoke("workbuddy_status");
+    if (!state.workbuddy.connected) {
+      state.workbuddyProfile = null;
+      state.workbuddyModels = [];
+    }
+  } catch (error) {
+    state.workbuddy = {
+      brokerUrl: "",
+      model: "",
+      connected: false,
+      balanceAvailable: false,
+      message: `WorkBuddy 状态读取失败：${formatError(error)}`,
+    };
+    state.workbuddyProfile = null;
+  }
 }
 
 function restorePreferences() {
@@ -295,6 +332,7 @@ function bindEvents() {
     if (searchInput.value.trim()) renderSearch();
   });
   document.addEventListener("click", handleDelegatedClick);
+  document.addEventListener("change", handleDelegatedChange);
   document.addEventListener("keydown", handleKeydown);
   treeRoot.addEventListener("keydown", handleTreeKeydown);
   treeRoot.addEventListener("dragstart", handleTreeDragStart);
@@ -379,9 +417,12 @@ function renderAll() {
   document.getElementById("inboxBadge").textContent = String(state.data.stats.inboxCount);
   document.getElementById("sourceCount").textContent = String(state.data.stats.sourceCount);
   document.getElementById("knowledgeCount").textContent = String(state.data.stats.knowledgeCount);
-  document.getElementById("agentRuntimeStatus").textContent = state.llm.configured
-    ? "在线模型 · 多 Agent 可用"
-    : "本地策略 · 可配置模型";
+  document.getElementById("agentRuntimeStatus").textContent =
+    state.workbuddy.connected && state.workbuddy.model
+      ? `WorkBuddy · ${state.workbuddy.model}`
+      : state.llm.configured
+        ? "兼容 API · 多 Agent 可用"
+        : "本地策略 · 未选择模型";
   document.getElementById("quickOrganizeLabel").textContent = state.data.previews.length
     ? "整理收件箱"
     : "分析已有知识";
@@ -1106,6 +1147,62 @@ function handleDelegatedClick(event) {
     void clearLlmKey();
     return;
   }
+  if (action === "connect-workbuddy") {
+    void connectWorkBuddy();
+    return;
+  }
+  if (action === "scan-workbuddy") {
+    void startWorkBuddyQrLogin();
+    return;
+  }
+  if (action === "cancel-workbuddy-qr") {
+    void cancelWorkBuddyQrLogin();
+    return;
+  }
+  if (action === "check-workbuddy-login") {
+    void pollWorkBuddyQrLogin();
+    return;
+  }
+  if (action === "copy-workbuddy-qr-link") {
+    copyIngestValue(actionElement.dataset.copyValue || "");
+    return;
+  }
+  if (action === "analyze-workbuddy-material") {
+    void analyzePreviewWithWorkBuddy(actionElement.dataset.previewId);
+    return;
+  }
+  if (action === "extract-workbuddy-knowledge") {
+    void extractPreviewKnowledge(actionElement.dataset.previewId, false);
+    return;
+  }
+  if (action === "use-workbuddy-suggested-node") {
+    openNodeEditor("create-node", actionElement.dataset.title || "");
+    return;
+  }
+  if (action === "disconnect-workbuddy") {
+    void disconnectWorkBuddy();
+    return;
+  }
+  if (action === "refresh-workbuddy-profile") {
+    void refreshWorkBuddyProfile();
+    return;
+  }
+  if (action === "create-workbuddy-task") {
+    void createWorkBuddyTask();
+    return;
+  }
+  if (action === "list-workbuddy-tasks") {
+    void listWorkBuddyTasks();
+    return;
+  }
+  if (action === "get-workbuddy-task") {
+    void getWorkBuddyTask();
+    return;
+  }
+  if (action === "redeem-workbuddy-code") {
+    void redeemWorkBuddyCode();
+    return;
+  }
   if (action === "preset-llm") {
     applyLlmPreset(actionElement.dataset.provider);
     return;
@@ -1197,6 +1294,20 @@ function handleDelegatedClick(event) {
   }
   if (action === "restart-ingest") {
     restartIngest();
+  }
+}
+
+function handleDelegatedChange(event) {
+  const globalModel = event.target.closest("[data-global-workbuddy-model]");
+  if (globalModel) {
+    void saveWorkBuddyGlobalModel(globalModel.value, globalModel);
+    return;
+  }
+  const toggle = event.target.closest("[data-auto-workbuddy-extract]");
+  if (!toggle) return;
+  localStorage.setItem("sc.workbuddyAutoExtract", toggle.checked ? "1" : "0");
+  if (toggle.checked) {
+    void maybeAutoExtractKnowledge(toggle.dataset.previewId || "");
   }
 }
 
@@ -1341,7 +1452,7 @@ function openNodeMenu() {
   `;
 }
 
-function openNodeEditor(mode) {
+function openNodeEditor(mode, suggestedTitle = "") {
   const node = selectedNode();
   if (!node) return;
   const isRename = mode === "rename-node";
@@ -1358,7 +1469,7 @@ function openNodeEditor(mode) {
         <div class="modal-body">
           <div class="form-field">
             <label for="nodeTitleInput">节点名称</label>
-            <input id="nodeTitleInput" type="text" maxlength="200" value="${isRename ? escapeHtml(node.title) : ""}" placeholder="例如：用户增长">
+            <input id="nodeTitleInput" type="text" maxlength="200" value="${isRename ? escapeHtml(node.title) : escapeHtml(suggestedTitle)}" placeholder="例如：用户增长">
           </div>
         </div>
         <footer class="modal-actions">
@@ -1802,12 +1913,76 @@ async function removePreview(previewId) {
 function openPreview(previewId) {
   const preview = state.data.previews.find((item) => item.id === previewId);
   if (!preview) return;
+  if (state.workbuddySuggestedPreviewId !== previewId) {
+    state.workbuddySuggestedNodes = [];
+    state.workbuddySuggestedPreviewId = previewId;
+  }
   const options = state.data.nodes
     .map(
       (node) =>
         `<option value="${escapeHtml(node.id)}" ${node.id === state.selectedNodeId ? "selected" : ""}>${"　".repeat(Math.max(0, node.depth - 1))}${escapeHtml(node.title)}</option>`,
     )
     .join("");
+  const modelOptions = state.workbuddyModels.length
+    ? state.workbuddyModels
+        .map(
+          (model) =>
+            `<option value="${escapeHtml(model.id)}" ${model.id === state.workbuddy.model ? "selected" : ""}>${escapeHtml(model.name)}${
+              Number.isFinite(model.creditMultiplier)
+                ? ` · x${Number(model.creditMultiplier).toFixed(2)}`
+                : ""
+            }</option>`,
+        )
+        .join("")
+    : `<option value="">${state.workbuddy.connected ? "正在读取可用模型…" : "请先登录 WorkBuddy"}</option>`;
+  const analysisPanel = state.workbuddy.connected
+    ? `<div class="workbuddy-analysis-panel">
+        <div class="section-bar" style="margin-top:0">
+          <div>
+            <h2>WorkBuddy 模型分析</h2>
+            <p>首次打开会自动识别知识点；调用会使用你的 WorkBuddy 账号额度，并按上游倍率计费。</p>
+          </div>
+        </div>
+        <div class="workbuddy-analysis-controls">
+          <div class="form-field">
+            <label for="workbuddyMaterialModel">分析模型</label>
+            <select id="workbuddyMaterialModel" data-global-workbuddy-model>${modelOptions}</select>
+          </div>
+          <button class="button" type="button" data-action="extract-workbuddy-knowledge"
+            data-preview-id="${escapeHtml(preview.id)}">${icon("refresh")}重新识别知识点</button>
+          <button class="button primary" type="button" data-action="analyze-workbuddy-material"
+            data-preview-id="${escapeHtml(preview.id)}">${icon("sparkles")}开始分析资料</button>
+        </div>
+        <label class="workbuddy-auto-extract">
+          <input type="checkbox" data-auto-workbuddy-extract
+            data-preview-id="${escapeHtml(preview.id)}"
+            ${localStorage.getItem("sc.workbuddyAutoExtract") === "0" ? "" : "checked"}>
+          上传到这里后自动用所选模型识别知识点（会产生 WorkBuddy 账号额度消耗）
+        </label>
+        <p id="workbuddyExtractionStatus" class="source-excerpt">${escapeHtml(
+          state.workbuddyExtractionBusy ? "正在识别知识点…" : "模型只生成候选知识点，不会擅自修改知识树。",
+        )}</p>
+        ${
+          state.workbuddySuggestedNodes.length
+            ? `<div class="workbuddy-node-suggestions">
+                <strong>模型建议的知识树名称（仅供参考，由你决定是否采用）</strong>
+                <div>${state.workbuddySuggestedNodes
+                  .map(
+                    (node) =>
+                      `<button class="chip workbuddy-node-suggestion" type="button"
+                        data-action="use-workbuddy-suggested-node" data-title="${escapeHtml(node.name)}"
+                        title="${escapeHtml(node.reason || "用这个名称创建子节点，创建前可继续编辑")}">${escapeHtml(node.name)}</button>`,
+                  )
+                  .join("")}</div>
+              </div>`
+            : ""
+        }
+        <div id="workbuddyMaterialResult" class="workbuddy-analysis-output"></div>
+      </div>`
+    : `<div class="gap-banner">
+        <span>${icon("alert-circle")}</span>
+        <div><strong>WorkBuddy 账号尚未连接</strong><p>登录后即可选择模型分析已上传资料。</p></div>
+      </div>`;
   modalRoot.innerHTML = `
     <div class="modal-backdrop">
       <section class="modal" role="dialog" aria-modal="true" aria-labelledby="previewTitle">
@@ -1859,6 +2034,7 @@ function openPreview(previewId) {
                 : `<div class="tree-empty">未识别出候选知识点。来源仍可单独入库，供以后重新整理。</div>`
             }
           </div>
+          ${analysisPanel}
           <div class="form-field">
             <label for="previewNode">挂载到节点</label>
             <select id="previewNode">${options}</select>
@@ -1871,6 +2047,161 @@ function openPreview(previewId) {
       </section>
     </div>
   `;
+  if (state.workbuddy.connected) {
+    if (!state.workbuddyModels.length) {
+      void loadWorkBuddyModels(preview.id);
+    } else {
+      void maybeAutoExtractKnowledge(preview.id);
+    }
+  }
+}
+
+async function loadWorkBuddyModels(previewId) {
+  const select = document.getElementById("workbuddyMaterialModel");
+  try {
+    state.workbuddyModels = await invoke("workbuddy_models");
+    if (!select || !modalRoot.querySelector(`[data-preview-id="${CSS.escape(previewId)}"]`)) {
+      return;
+    }
+    select.innerHTML = state.workbuddyModels.length
+      ? state.workbuddyModels
+          .map(
+            (model) =>
+              `<option value="${escapeHtml(model.id)}" ${model.id === state.workbuddy.model ? "selected" : ""}>${escapeHtml(model.name)}${
+                Number.isFinite(model.creditMultiplier)
+                  ? ` · x${Number(model.creditMultiplier).toFixed(2)}`
+                  : ""
+              }</option>`,
+          )
+          .join("")
+      : `<option value="">账号没有可用文本模型</option>`;
+    const savedModel = state.workbuddy.model || localStorage.getItem("sc.workbuddyModel");
+    if (
+      savedModel &&
+      state.workbuddyModels.some((model) => model.id === savedModel)
+    ) {
+      select.value = savedModel;
+    }
+    if (state.workbuddyModels.length) {
+      if (!state.workbuddy.model && select.value) {
+        await saveWorkBuddyGlobalModel(select.value, select);
+      }
+      void maybeAutoExtractKnowledge(previewId);
+    }
+  } catch (error) {
+    if (select) {
+      select.innerHTML = `<option value="">模型读取失败：${escapeHtml(formatError(error))}</option>`;
+    }
+  }
+}
+
+async function saveWorkBuddyGlobalModel(model, select) {
+  if (!model) return;
+  if (select) select.disabled = true;
+  try {
+    state.workbuddy = await invoke("workbuddy_model_save", {
+      request: { model },
+    });
+    localStorage.setItem("sc.workbuddyModel", model);
+    renderAll();
+    showToast("系统 WorkBuddy 模型已更新", "success");
+  } catch (error) {
+    showToast(formatError(error), "error");
+    if (select) select.value = state.workbuddy.model || "";
+  } finally {
+    if (select) select.disabled = false;
+  }
+}
+
+async function maybeAutoExtractKnowledge(previewId) {
+  if (state.workbuddyExtractionBusy) return;
+  if (localStorage.getItem("sc.workbuddyAutoExtract") === "0") return;
+  const preview = state.data?.previews.find((item) => item.id === previewId);
+  if (!preview) return;
+  if (preview.candidates.some((candidate) => candidate.signals?.includes("WorkBuddy"))) {
+    return;
+  }
+  await extractPreviewKnowledge(previewId, true);
+}
+
+async function extractPreviewKnowledge(previewId, automatic) {
+  if (state.workbuddyExtractionBusy) return;
+  const select = document.getElementById("workbuddyMaterialModel");
+  const status = document.getElementById("workbuddyExtractionStatus");
+  const buttons = modalRoot.querySelectorAll(
+    "[data-action='extract-workbuddy-knowledge'], [data-action='analyze-workbuddy-material']",
+  );
+  const model = select?.value.trim() || "";
+  if (!model) {
+    if (!automatic) showToast("请选择用于识别知识点的模型", "error");
+    return;
+  }
+  state.workbuddyExtractionBusy = true;
+  buttons.forEach((button) => {
+    button.disabled = true;
+  });
+  if (status) {
+    status.textContent = "正在让模型识别知识点。识别会消耗 WorkBuddy 账号额度…";
+  }
+  try {
+    localStorage.setItem("sc.workbuddyModel", model);
+    const result = await invoke("workbuddy_extract_knowledge", {
+      request: { previewId },
+    });
+    state.data = result.snapshot;
+    state.workbuddySuggestedNodes = result.suggestedNodes || [];
+    state.workbuddySuggestedPreviewId = previewId;
+    state.workbuddyExtractionBusy = false;
+    await openPreview(previewId);
+    showToast(`模型已识别 ${result.addedCount} 个候选知识点`, "success");
+  } catch (error) {
+    if (status) status.textContent = `知识点识别失败：${formatError(error)}`;
+    if (!automatic) showToast(formatError(error), "error");
+  } finally {
+    state.workbuddyExtractionBusy = false;
+    buttons.forEach((button) => {
+      button.disabled = false;
+    });
+  }
+}
+
+async function analyzePreviewWithWorkBuddy(previewId) {
+  const select = document.getElementById("workbuddyMaterialModel");
+  const result = document.getElementById("workbuddyMaterialResult");
+  const button = modalRoot.querySelector("[data-action='analyze-workbuddy-material']");
+  const model = select?.value.trim() || "";
+  if (!model) {
+    showToast("请选择可用的 WorkBuddy 模型", "error");
+    return;
+  }
+  if (button) {
+    button.disabled = true;
+    button.textContent = "正在分析，请稍候…";
+  }
+  if (result) {
+    result.classList.remove("error");
+    result.textContent = "正在调用 WorkBuddy 模型分析资料。本次调用会消耗账号额度，请勿重复点击…";
+  }
+  try {
+    const answer = await invoke("workbuddy_analyze_material", {
+      request: { materialId: previewId, instruction: null },
+    });
+    if (result) {
+      result.textContent = answer.text || "模型没有返回可显示内容";
+    }
+    showToast("资料分析完成", "success");
+  } catch (error) {
+    if (result) {
+      result.classList.add("error");
+      result.textContent = `分析失败：${formatError(error)}`;
+    }
+    showToast(formatError(error), "error");
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.innerHTML = `${icon("sparkles")}开始分析资料`;
+    }
+  }
 }
 
 async function commitPreview(previewId) {
@@ -2054,8 +2385,8 @@ function isInboxWriteIntent(text) {
 function startExistingKnowledgeAnalysis() {
   const node = selectedNode();
   if (!node) return;
-  if (!state.llm.configured) {
-    showToast("配置在线模型后才能分析已有知识结构", "error");
+  if (!(state.workbuddy.connected && state.workbuddy.model) && !state.llm.configured) {
+    showToast("请先选择 WorkBuddy 系统模型", "error");
     void openLlmSettings();
     return;
   }
@@ -2151,12 +2482,39 @@ async function rateReview(rating) {
 async function openLlmSettings() {
   let config = state.llm;
   let agents = [];
+  let workbuddy = state.workbuddy;
+  let workbuddyModels = state.workbuddyModels;
   try {
     config = await invoke("llm_config_get");
     state.llm = config;
     agents = await invoke("external_agent_status");
+    workbuddy = await invoke("workbuddy_status");
+    state.workbuddy = workbuddy;
   } catch (error) {
     showToast(formatError(error), "error");
+  }
+  if (workbuddy.connected) {
+    try {
+      workbuddyModels = await invoke("workbuddy_models");
+      state.workbuddyModels = workbuddyModels;
+      if (!workbuddy.model && workbuddyModels.length) {
+        workbuddy = await invoke("workbuddy_model_save", {
+          request: { model: workbuddyModels[0].id },
+        });
+        state.workbuddy = workbuddy;
+      }
+    } catch (error) {
+      showToast(`WorkBuddy 模型目录读取失败：${formatError(error)}`, "error");
+    }
+  }
+  if (workbuddy.connected && !state.workbuddyProfile) {
+    try {
+      state.workbuddyProfile = await invoke("workbuddy_profile");
+    } catch (error) {
+      showToast(`WorkBuddy 账号信息读取失败：${formatError(error)}`, "error");
+      await refreshWorkBuddyStatus();
+      workbuddy = state.workbuddy;
+    }
   }
   const agentCards = agents.length
     ? agents
@@ -2187,16 +2545,25 @@ async function openLlmSettings() {
         <header class="modal-head">
           <div>
             <h2 id="llmTitle">模型与 Agent 设置</h2>
-            <p>API Key 保存到系统凭据库，不写入本地项目数据。</p>
+            <p>WorkBuddy 是系统统一模型通道；兼容 API 仅作为备用。</p>
           </div>
           <button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
         </header>
         <div class="modal-body">
           <div class="gap-banner">
-            <span>${icon(config.configured ? "check-circle" : "alert-circle")}</span>
+            <span>${icon(workbuddy.connected && workbuddy.model ? "check-circle" : "alert-circle")}</span>
             <div>
-              <strong>${config.configured ? "在线模型已配置" : "当前使用本地 Agent"}</strong>
-              <p>支持 OpenAI 兼容的 /chat/completions 接口。默认预设为 DeepSeek。</p>
+              <strong>${workbuddy.connected && workbuddy.model
+                ? `系统模型通道：WorkBuddy · ${escapeHtml(workbuddy.model)}`
+                : "尚未选择 WorkBuddy 系统模型"}</strong>
+              <p>资料识别、资料分析和右侧 Agent 对话框共用这一个模型通道。</p>
+            </div>
+          </div>
+          ${renderWorkBuddySettings()}
+          <div class="section-bar" style="margin-top:18px">
+            <div>
+              <h2>兼容 API 备用通道</h2>
+              <p>仅在 WorkBuddy 未连接时使用。API Key 保存到系统凭据库。</p>
             </div>
           </div>
           <div class="detail-grid">
@@ -2240,6 +2607,401 @@ async function openLlmSettings() {
       </section>
     </div>
   `;
+}
+
+function renderWorkBuddySettings() {
+  const account = state.workbuddy || {};
+  const profile = state.workbuddyProfile;
+  const nickname =
+    profile?.nickname ||
+    profile?.data?.nickname ||
+    profile?.user?.nickname ||
+    (account.connected ? "WorkBuddy 账号已连接" : "尚未连接账号");
+  const result = state.workbuddyResult
+    ? `<pre class="workbuddy-result">${escapeHtml(
+        JSON.stringify(state.workbuddyResult, null, 2),
+      )}</pre>`
+    : "";
+  const qr = state.workbuddyQr;
+  const qrPanel =
+    qr && !account.connected
+      ? `<div class="workbuddy-qr-card">
+          ${renderWorkBuddyQr(qr.modules)}
+          <div>
+            <strong>使用手机微信扫一扫</strong>
+            <p>扫描后按 WorkBuddy 页面提示完成授权，电脑端会自动接入，无需在手机打开本机地址。</p>
+            <span data-workbuddy-qr-status>${escapeHtml(state.workbuddyQrStatus || "等待手机扫码…")}</span>
+            <button class="copy-button" type="button" data-action="check-workbuddy-login">我已授权，检查结果</button>
+            <button class="copy-button" type="button" data-action="copy-workbuddy-qr-link"
+              data-copy-value="${escapeHtml(qr.qrUrl)}">复制扫码链接</button>
+          </div>
+        </div>`
+      : "";
+  return `
+    <div class="section-bar" style="margin-top:18px">
+      <div>
+        <h2>WorkBuddy 账号与云端任务</h2>
+        <p>账号密钥只保存在 Broker 服务端；桌面端仅保存短期 Broker 会话。</p>
+      </div>
+    </div>
+    <p class="source-excerpt">登录服务由应用自动配置。点击登录后会直接生成二维码，无需填写服务地址。</p>
+    <div class="gap-banner">
+      <span>${icon(account.connected ? "check-circle" : "alert-circle")}</span>
+      <div>
+        <strong>${escapeHtml(nickname)}</strong>
+        <p>${escapeHtml(account.message || "")}</p>
+      </div>
+    </div>
+    ${
+      account.connected
+        ? `<div class="form-field">
+            <label for="workbuddyGlobalModel">系统全局模型</label>
+            <select id="workbuddyGlobalModel" data-global-workbuddy-model>
+              ${
+                state.workbuddyModels.length
+                  ? state.workbuddyModels
+                      .map(
+                        (model) =>
+                          `<option value="${escapeHtml(model.id)}" ${model.id === account.model ? "selected" : ""}>${escapeHtml(model.name)}${
+                            Number.isFinite(model.creditMultiplier)
+                              ? ` · x${Number(model.creditMultiplier).toFixed(2)}`
+                              : ""
+                          }</option>`,
+                      )
+                      .join("")
+                  : `<option value="">正在读取可用模型…</option>`
+              }
+            </select>
+            <p class="source-excerpt">资料识别、资料分析和 Agent 对话框都使用此模型。</p>
+          </div>`
+        : ""
+    }
+    <div class="llm-actions">
+      ${
+        account.connected
+          ? `<button class="button" type="button" data-action="refresh-workbuddy-profile">${icon("refresh")}刷新账号</button>
+             <button class="button ghost" type="button" data-action="disconnect-workbuddy">断开账号</button>`
+          : qr
+            ? `<button class="button ghost" type="button" data-action="cancel-workbuddy-qr">取消扫码</button>`
+            : `<button class="button primary" type="button" data-action="scan-workbuddy">${icon("link")}登录 WorkBuddy 并生成二维码</button>
+               <button class="button" type="button" data-action="connect-workbuddy">使用电脑浏览器登录</button>`
+      }
+    </div>
+    ${qrPanel}
+    <p class="source-excerpt">公开 Open API 不提供实时积分余额或消费流水。积分余额请在 WorkBuddy 官方账户查看；这里的兑换码操作只会向当前账号发放积分。</p>
+    ${
+      account.connected
+        ? `
+          <div class="workbuddy-panel">
+            <div class="form-field">
+              <label for="workbuddyTaskName">云端任务名称（可选）</label>
+              <input id="workbuddyTaskName" type="text" maxlength="120" placeholder="例如：整理本周学习材料">
+            </div>
+            <div class="form-field">
+              <label for="workbuddyTaskPrompt">云端任务指令</label>
+              <textarea id="workbuddyTaskPrompt" maxlength="12000" placeholder="描述要交给 WorkBuddy 云端执行的任务。任务费用由 WorkBuddy 账户按其规则结算。"></textarea>
+            </div>
+            <div class="llm-actions">
+              <button class="button primary" type="button" data-action="create-workbuddy-task">${icon("sparkles")}创建云端任务</button>
+              <button class="button" type="button" data-action="list-workbuddy-tasks">${icon("refresh")}刷新任务列表</button>
+            </div>
+            <div class="workbuddy-inline">
+              <div class="form-field">
+                <label for="workbuddyTaskId">任务 ID</label>
+                <input id="workbuddyTaskId" type="text" inputmode="numeric" placeholder="输入列表中的任务 ID">
+              </div>
+              <button class="button" type="button" data-action="get-workbuddy-task">${icon("search")}查询任务</button>
+            </div>
+            <div class="workbuddy-inline">
+              <div class="form-field">
+                <label for="workbuddyRedeemCode">兑换码</label>
+                <input id="workbuddyRedeemCode" type="password" autocomplete="off" placeholder="一次性兑换码">
+              </div>
+              <button class="button" type="button" data-action="redeem-workbuddy-code">${icon("star")}发放积分</button>
+            </div>
+            ${result}
+          </div>
+        `
+        : ""
+    }
+  `;
+}
+
+function renderWorkBuddyQr(modules) {
+  if (!Array.isArray(modules) || !modules.length) return "";
+  const size = modules.length;
+  const quiet = 4;
+  const total = size + quiet * 2;
+  const cells = [];
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      if (modules[y]?.[x]) {
+        cells.push(`<i class="dark" style="grid-column:${x + quiet + 1};grid-row:${y + quiet + 1}"></i>`);
+      }
+    }
+  }
+  return `<div class="workbuddy-qr" id="workbuddyQrCode" role="img"
+    aria-label="WorkBuddy 手机微信扫码登录二维码"
+    style="grid-template-columns:repeat(${total},1fr);grid-template-rows:repeat(${total},1fr);width:min(100%,${total * 6}px)">
+    ${cells.join("")}
+  </div>`;
+}
+
+function clearWorkBuddyQrTimer() {
+  if (state.workbuddyQrTimer != null) {
+    window.clearTimeout(state.workbuddyQrTimer);
+    state.workbuddyQrTimer = null;
+  }
+}
+
+function scheduleWorkBuddyQrPoll(delay) {
+  clearWorkBuddyQrTimer();
+  if (!state.workbuddyQr) return;
+  state.workbuddyQrTimer = window.setTimeout(
+    pollWorkBuddyQrLogin,
+    Math.max(750, Math.min(Number(delay) || 1500, 5000)),
+  );
+}
+
+function updateWorkBuddyQrStatus(message) {
+  state.workbuddyQrStatus = message;
+  const element = modalRoot.querySelector("[data-workbuddy-qr-status]");
+  if (element) element.textContent = message;
+}
+
+async function startWorkBuddyQrLogin() {
+  const button = modalRoot.querySelector("[data-action='scan-workbuddy']");
+  if (button) {
+    button.disabled = true;
+    button.textContent = "正在生成二维码…";
+  }
+  clearWorkBuddyQrTimer();
+  state.workbuddyQr = null;
+  state.workbuddyQrStatus = "正在生成二维码…";
+  try {
+    const qr = await invoke("workbuddy_qr_start");
+    state.workbuddyQr = {
+      ...qr,
+      expiresAt: Date.now() + Number(qr.expiresIn || 300) * 1000,
+    };
+    state.workbuddyQrStatus = "等待手机微信扫码…";
+    await openLlmSettings();
+    scheduleWorkBuddyQrPoll(qr.pollAfterMs);
+    showToast("请使用手机微信扫描桌面二维码", "success");
+  } catch (error) {
+    if (button) {
+      button.disabled = false;
+      button.innerHTML = `${icon("link")}登录 WorkBuddy 并生成二维码`;
+    }
+    showToast(formatError(error), "error");
+  }
+}
+
+async function pollWorkBuddyQrLogin() {
+  clearWorkBuddyQrTimer();
+  if (!state.workbuddyQr || state.workbuddyQrBusy) return;
+  const settingsOpen = Boolean(modalRoot.innerHTML);
+  if (Date.now() >= state.workbuddyQr.expiresAt) {
+    state.workbuddyQr = null;
+    state.workbuddyQrStatus = "";
+    if (settingsOpen) await openLlmSettings();
+    showToast("二维码已过期，请重新生成", "error");
+    return;
+  }
+  state.workbuddyQrBusy = true;
+  try {
+    const result = await invoke("workbuddy_qr_poll");
+    updateWorkBuddyQrStatus(result.message || "等待手机微信扫码…");
+    if (result.status === "ready") {
+      state.workbuddyProfile = result.profile || null;
+      state.workbuddyModels = [];
+      state.workbuddyQr = null;
+      state.workbuddyQrStatus = "";
+      await refreshWorkBuddyStatus();
+      if (settingsOpen) await openLlmSettings();
+      else if (state.data) renderAll();
+      if (state.workbuddy.connected) {
+        showToast("手机扫码登录成功，WorkBuddy 账号已接入", "success");
+      } else {
+        showToast(result.message || "授权已完成，但账号验证失败", "error");
+      }
+      return;
+    }
+    if (result.status === "pending") {
+      scheduleWorkBuddyQrPoll(result.retryAfterMs);
+      return;
+    }
+    state.workbuddyQr = null;
+    await refreshWorkBuddyStatus();
+    if (settingsOpen) await openLlmSettings();
+    else if (state.data) renderAll();
+    showToast(result.message || "扫码登录失败", "error");
+  } catch (error) {
+    updateWorkBuddyQrStatus(`查询登录状态失败，正在重试：${formatError(error)}`);
+    scheduleWorkBuddyQrPoll(3000);
+  } finally {
+    state.workbuddyQrBusy = false;
+  }
+}
+
+async function cancelWorkBuddyQrLogin() {
+  clearWorkBuddyQrTimer();
+  try {
+    await invoke("workbuddy_qr_cancel");
+    state.workbuddyQr = null;
+    state.workbuddyQrStatus = "";
+    await openLlmSettings();
+    showToast("已取消手机扫码登录", "success");
+  } catch (error) {
+    scheduleWorkBuddyQrPoll(3000);
+    showToast(formatError(error), "error");
+  }
+}
+
+async function connectWorkBuddy() {
+  const button = modalRoot.querySelector("[data-action='connect-workbuddy']");
+  clearWorkBuddyQrTimer();
+  state.workbuddyQr = null;
+  state.workbuddyQrStatus = "";
+  invoke("workbuddy_qr_cancel").catch(() => {});
+  if (button) {
+    button.disabled = true;
+    button.textContent = "等待浏览器授权…";
+  }
+  try {
+    showToast("请在浏览器中完成 WorkBuddy 授权", "success");
+    state.workbuddyProfile = await invoke("workbuddy_login");
+    state.workbuddyModels = [];
+    await refreshWorkBuddyStatus();
+    showToast("WorkBuddy 账号已连接", "success");
+    await openLlmSettings();
+  } catch (error) {
+    await refreshWorkBuddyStatus();
+    if (button) {
+      button.disabled = false;
+      button.innerHTML = `${icon("link")}连接 WorkBuddy 账号`;
+    }
+    showToast(formatError(error), "error");
+  }
+}
+
+async function disconnectWorkBuddy() {
+  const button = modalRoot.querySelector("[data-action='disconnect-workbuddy']");
+  clearWorkBuddyQrTimer();
+  state.workbuddyQr = null;
+  if (button) button.disabled = true;
+  try {
+    state.workbuddy = await invoke("workbuddy_logout");
+    state.workbuddyProfile = null;
+    state.workbuddyModels = [];
+    state.workbuddyResult = null;
+    showToast("WorkBuddy 账号已断开", "success");
+    await openLlmSettings();
+  } catch (error) {
+    if (button) button.disabled = false;
+    showToast(formatError(error), "error");
+  }
+}
+
+async function refreshWorkBuddyProfile() {
+  const button = modalRoot.querySelector("[data-action='refresh-workbuddy-profile']");
+  if (button) button.disabled = true;
+  try {
+    state.workbuddyProfile = await invoke("workbuddy_profile");
+    await openLlmSettings();
+    showToast("WorkBuddy 账号信息已刷新", "success");
+  } catch (error) {
+    if (button) button.disabled = false;
+    await refreshWorkBuddyStatus();
+    showToast(formatError(error), "error");
+  }
+}
+
+async function createWorkBuddyTask() {
+  const button = modalRoot.querySelector("[data-action='create-workbuddy-task']");
+  const prompt = document.getElementById("workbuddyTaskPrompt")?.value.trim() || "";
+  const name = document.getElementById("workbuddyTaskName")?.value.trim() || null;
+  if (!prompt) {
+    showToast("请输入 WorkBuddy 云端任务指令", "error");
+    return;
+  }
+  if (button) {
+    button.disabled = true;
+    button.textContent = "正在创建…";
+  }
+  try {
+    state.workbuddyResult = await invoke("workbuddy_create_task", {
+      request: { prompt, name },
+    });
+    await openLlmSettings();
+    showToast("WorkBuddy 云端任务已创建", "success");
+  } catch (error) {
+    if (button) {
+      button.disabled = false;
+      button.innerHTML = `${icon("sparkles")}创建云端任务`;
+    }
+    showToast(formatError(error), "error");
+  }
+}
+
+async function listWorkBuddyTasks() {
+  const button = modalRoot.querySelector("[data-action='list-workbuddy-tasks']");
+  if (button) button.disabled = true;
+  try {
+    state.workbuddyResult = await invoke("workbuddy_list_tasks", {
+      page: 1,
+      size: 20,
+    });
+    await openLlmSettings();
+    showToast("WorkBuddy 任务列表已刷新", "success");
+  } catch (error) {
+    if (button) button.disabled = false;
+    showToast(formatError(error), "error");
+  }
+}
+
+async function getWorkBuddyTask() {
+  const button = modalRoot.querySelector("[data-action='get-workbuddy-task']");
+  const taskId = document.getElementById("workbuddyTaskId")?.value.trim() || "";
+  if (!taskId) {
+    showToast("请输入任务 ID", "error");
+    return;
+  }
+  if (button) button.disabled = true;
+  try {
+    state.workbuddyResult = await invoke("workbuddy_get_task", { taskId });
+    await openLlmSettings();
+    showToast("WorkBuddy 任务详情已更新", "success");
+  } catch (error) {
+    if (button) button.disabled = false;
+    showToast(formatError(error), "error");
+  }
+}
+
+async function redeemWorkBuddyCode() {
+  const button = modalRoot.querySelector("[data-action='redeem-workbuddy-code']");
+  const code = document.getElementById("workbuddyRedeemCode")?.value.trim() || "";
+  if (!code) {
+    showToast("请输入 WorkBuddy 兑换码", "error");
+    return;
+  }
+  if (button) {
+    button.disabled = true;
+    button.textContent = "正在发放…";
+  }
+  try {
+    state.workbuddyResult = await invoke("workbuddy_redeem", {
+      request: { code },
+    });
+    await openLlmSettings();
+    showToast("兑换请求已完成，请以 WorkBuddy 官方账户记录为准", "success");
+  } catch (error) {
+    if (button) {
+      button.disabled = false;
+      button.innerHTML = `${icon("star")}发放积分`;
+    }
+    showToast(formatError(error), "error");
+  }
 }
 
 function llmFormRequest() {
@@ -2388,9 +3150,14 @@ function openStatus() {
               <span class="status-item-icon">${icon("link")}</span>
               <div><strong>浏览器采集</strong><span>${ingest.ready ? `运行中 · 127.0.0.1:${ingest.port} · 已接收 ${ingest.received || 0} 次` : "未运行"}</span></div>
             </div>
-            <div class="status-item ${state.llm.configured ? "" : "offline"}">
-              <span class="status-item-icon">${icon(state.llm.configured ? "check-circle" : "bot")}</span>
-              <div><strong>内置模型 Agent</strong><span>${state.llm.configured ? `${escapeHtml(state.llm.model)} · 多 Agent 可用` : "未配置在线模型，当前使用本地策略"}</span></div>
+            <div class="status-item ${state.workbuddy.connected && state.workbuddy.model || state.llm.configured ? "" : "offline"}">
+              <span class="status-item-icon">${icon(state.workbuddy.connected && state.workbuddy.model || state.llm.configured ? "check-circle" : "bot")}</span>
+              <div><strong>系统模型通道</strong><span>${state.workbuddy.connected && state.workbuddy.model ? `WorkBuddy · ${escapeHtml(state.workbuddy.model)}` : state.llm.configured ? `兼容 API · ${escapeHtml(state.llm.model)}` : "尚未选择模型"}</span></div>
+              <button class="button compact" type="button" data-action="llm-settings">配置</button>
+            </div>
+            <div class="status-item ${state.workbuddy.connected ? "" : "offline"}">
+              <span class="status-item-icon">${icon(state.workbuddy.connected ? "check-circle" : "link")}</span>
+              <div><strong>WorkBuddy 账号</strong><span>${state.workbuddy.connected ? `已连接 · ${escapeHtml(state.workbuddy.model || "尚未选择全局模型")}` : "未连接 · 余额需在 WorkBuddy 官方账户查看"}</span></div>
               <button class="button compact" type="button" data-action="llm-settings">配置</button>
             </div>
           </div>

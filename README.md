@@ -2,7 +2,7 @@
 
 星际学伴是一个以 Agent 为核心的私人知识管家。它把网页、文档、截图等分散内容解析为可追溯的知识点，整理进个人知识树，并通过缺口扫描、复习排程和导出形成可持续使用的知识体系。
 
-当前仓库已经具备可运行的 Windows 桌面端、本地文件与浏览器采集、知识树编辑、知识点管理、FSRS-5 复习、缺口扫描和导出能力。WorkBuddy 云模型桥仍等待发布域名与 SDK 配置，因此当前版本不会伪造云端分析结果。
+当前仓库已经具备可运行的 Windows 桌面端、本地文件与浏览器采集、知识树编辑、知识点管理、FSRS-5 复习、缺口扫描和导出能力。WorkBuddy 账号通道通过独立的 OAuth Broker 接入，可创建和查询云端任务、使用兑换码发放积分；公开 API 不提供实时余额，因此界面不会伪造积分数字。
 
 本次整合新增的内容摘要见 [XJXB 整合功能说明](./INTEGRATION_NOTES.md)。
 
@@ -15,6 +15,9 @@
 - 多 Agent 协作：资料研究员、分析员、撰写员、审核员分别处理子任务，协调员最后汇总。
 - 写操作隔离：整理收件箱固定使用本地流程，在线 Agent 只分析并提出建议。
 - 凭据安全：API Key 保存到 Windows 系统凭据库，不写进桌面数据文件。
+- WorkBuddy 账号：支持手机微信扫码登录或电脑浏览器登录，桌面端只保存短期 Broker 会话；支持云端任务和兑换码发放积分。
+- 无开放平台权限回退：使用 WorkBuddy 插件登录协议完成账号扫码接入，不需要 `client_id/client_secret`。
+- WorkBuddy 统一模型通道：选择一个系统级模型，资料识别、资料分析和右侧 Agent 对话框全部使用同一模型。
 - 外部兼容同步：可选写入 WorkBuddy、Codex、DeepSeek Harness 的全局知识标记；内部 Agent 不依赖该功能。
 
 ## 当前能力
@@ -58,13 +61,14 @@
 - 桌面端 Agent 支持本地策略与内置在线模型双通道。
 - 复杂目标可拆解为多角色计划，并把每步结果和最终汇总回传 Agent 面板。
 - `sc-gateway` 已具备模型能力选择、流式增量聚合、工具参数分片合并、错误码映射、重试策略和 Mock Gateway。
-- WorkBuddy SDK 通道保留为未来接入点；当前可用通道为 OpenAI 兼容 API。
+- WorkBuddy 账号使用 Open API + OAuth Broker；云端任务流式 ACP 会话保留为后续接入点。
 
 ## 架构
 
 ```text
 apps/desktop          Tauri v2 桌面宿主与当前工作台
 apps/extension        MV3 网页投递扩展
+apps/workbuddy-broker WorkBuddy OAuth 换票与 API 转发
 crates/sc-core        领域实体、ID、树校验、FSRS-5
 crates/sc-parser      HTML / PDF / DOCX / Markdown / 图片预处理
 crates/sc-index       中文分词、术语归一、倒排检索
@@ -86,7 +90,7 @@ apps/desktop -> sc-agent -> sc-tools -> sc-parser / sc-core / sc-index / sc-stor
 apps/extension -> sc-ingest
 ```
 
-业务规则使用 Rust 实现。当前在线 Agent 通过用户配置的 OpenAI 兼容接口直接调用模型；WorkBuddy 官方 SDK 云桥保留为后续接入点。
+业务规则使用 Rust 实现。在线 Agent 通过用户配置的 OpenAI 兼容接口直接调用模型；WorkBuddy 账号通道独立使用 OAuth Broker，二者不混用凭据。
 
 ## 环境要求
 
@@ -125,6 +129,34 @@ just dev
 
 演示样本在运行时从外部目录读取，并写入独立的 `desktop-data-demo.json`，不会编译进发布二进制，也不会覆盖普通工作台数据。
 
+### 配置 WorkBuddy 账号通道
+
+1. 在 WorkBuddy 开放平台创建“硬件接入”应用，配置 HTTPS 回调地址。
+2. 按 [Broker 部署说明](apps/workbuddy-broker/README.md) 设置环境变量并启动 Broker。
+3. 在桌面端“模型与 Agent 设置”中直接点击登录，应用会自动选择后台 Broker 并生成二维码。
+
+扫码二维码直接编码 WorkBuddy 官方 OAuth 授权地址和随机 state，不包含 access
+token 或 refresh token。手机授权完成后由桌面端自动领取会话；如果 WorkBuddy
+手机授权页不可用，可切换到“使用电脑浏览器登录”。
+
+授权等待在后台持续进行，关闭设置窗口不会取消扫码登录。二维码有效期为 10 分钟。
+
+部署方可通过 `XJXB_WORKBUDDY_BROKER_URL` 指定统一的服务地址；没有配置时，
+测试包会自动启动 `WorkBuddy服务端\workbuddy-broker.exe`。普通用户不需要填写
+Broker URL。
+
+没有开放平台应用凭据时，程序自动使用 WorkBuddy 插件登录协议；取得开放平台
+授权后则自动使用完整 Open API OAuth。两条路线的差异见
+[WorkBuddy 插件登录回退](docs/workbuddy-plugin-auth.md)。
+
+模型选择和上传资料分析说明见
+[WorkBuddy 模型选择与资料分析](docs/workbuddy-model-analysis.md)。
+
+OpenAI 兼容接口保留为 WorkBuddy 未连接时的备用通道，不会与 WorkBuddy 模型同时
+承担同一系统默认任务。
+
+`client_secret` 与 refresh token 只存在 Broker 服务端。公开 API 不支持实时积分余额查询；积分余额请在 WorkBuddy 官方账户查看，兑换码操作只负责向当前账号发放积分。
+
 ## 构建桌面端
 
 ```powershell
@@ -137,7 +169,13 @@ cargo build --release -p sc-desktop
 target\release\sc-desktop.exe
 ```
 
-当前未开启安装包生成，交付形式为独立可执行文件。详细说明见 [apps/desktop/README.md](apps/desktop/README.md)。
+Windows NSIS 安装包已启用，同时保留独立可执行文件。安装包输出到：
+
+```text
+target\release\bundle\nsis\
+```
+
+详细说明见 [apps/desktop/README.md](apps/desktop/README.md)。
 
 ## 浏览器扩展
 
@@ -184,6 +222,7 @@ cargo +stable test -p sc-cli
 # 格式与 lint
 cargo +stable fmt --all -- --check
 cargo +stable clippy -p sc-desktop --all-targets --no-deps -- -D warnings
+cargo +stable test -p workbuddy-broker
 
 # 前端语法
 node --check apps/desktop/ui/app.js
@@ -208,7 +247,8 @@ python -B scripts/check_placeholders.py
 ## 已知边界
 
 - 在线 Agent 需要网络和有效模型 API Key；未配置时自动退回本地策略。
-- WorkBuddy SDK 云桥尚未接入。
+- WorkBuddy ACP 流式结果尚未接入；当前支持任务创建、列表、详情和兑换码发放积分。
+- WorkBuddy 公开 API 不提供实时积分余额、积分流水或按本地模型 Token 直接扣积分。
 - 尚未接入图片 OCR、多模态取文和扫描 PDF 自动识别。
 - PDF、图片导出、题目生成、音视频转写尚未实现。
 - 移动端分享、云同步、签名和自动更新尚未完成。
@@ -223,6 +263,9 @@ python -B scripts/check_placeholders.py
 - [开发指南](docs/development.md)
 - [任务清单](docs/todo.md)
 - [AI 协作规则](docs/agent.md)
+- [WorkBuddy 账号与积分接入方案](docs/workbuddy-credit-integration.md)
+- [WorkBuddy Open API 公开资料汇总](docs/workbuddy-openapi-findings.md)
+- [WorkBuddy OAuth Broker 部署说明](apps/workbuddy-broker/README.md)
 
 ## 许可证
 

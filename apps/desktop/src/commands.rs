@@ -20,13 +20,15 @@ use crate::knowledge_exchange::{
     sync_external_agent as sync_external_knowledge,
 };
 use crate::llm::{
-    LlmConfigPublic, api_key, clear_api_key, public_config, save_api_key, test_connection,
+    LlmBackend, LlmConfigPublic, api_key, clear_api_key, public_config, save_api_key,
+    test_connection,
 };
 use crate::model::{
-    AgentRunRecord, AgentRunResponse, AppSnapshot, KnowledgePointRecord, LlmConfigRecord,
-    ParseFileRequest, PreviewRecord, ReviewRecord, SourceRecord, StoreData, new_id, parse_import,
-    snapshot,
+    AgentRunRecord, AgentRunResponse, AppSnapshot, CandidateRecord, KnowledgePointRecord,
+    LlmConfigRecord, ParseFileRequest, PreviewRecord, ReviewRecord, SourceRecord, StoreData,
+    WorkBuddyConfigRecord, new_id, parse_import, snapshot, truncate_chars,
 };
+use crate::workbuddy::{self, WorkBuddyStatus};
 
 const EXTENSION_ID: &str = "kkehkpdlfdjmcihdcmneohiphhgpckhl";
 
@@ -35,6 +37,8 @@ pub struct AppState {
     data_path: PathBuf,
     demo_dir: Option<PathBuf>,
     ingest: Mutex<IngestRuntimeState>,
+    workbuddy_qr: Mutex<Option<workbuddy::ActiveQrLogin>>,
+    workbuddy_broker_process: Mutex<Option<std::process::Child>>,
 }
 
 struct IngestRuntimeState {
@@ -147,6 +151,105 @@ pub struct CreateKnowledgePointRequest {
     pub quote: Option<String>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkBuddyConfigRequest {
+    pub broker_url: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkBuddyTaskRequest {
+    pub prompt: String,
+    pub name: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkBuddyRedeemRequest {
+    pub code: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkBuddyModelRequest {
+    pub model: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkBuddyAnalyzeRequest {
+    pub material_id: String,
+    pub instruction: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkBuddyExtractRequest {
+    pub preview_id: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SuggestedTreeNode {
+    pub name: String,
+    pub reason: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkBuddyExtractionResult {
+    pub snapshot: AppSnapshot,
+    pub summary: String,
+    pub suggested_nodes: Vec<SuggestedTreeNode>,
+    pub added_count: usize,
+    pub model: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct WorkBuddyKnowledgePayload {
+    #[serde(default)]
+    summary: String,
+    #[serde(default, alias = "knowledgePoints")]
+    knowledge_points: Vec<WorkBuddyKnowledgePoint>,
+    #[serde(default, alias = "suggestedNodes")]
+    suggested_nodes: Vec<WorkBuddySuggestedNode>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct WorkBuddyKnowledgePoint {
+    #[serde(default, alias = "canonicalName", alias = "name")]
+    canonical_name: String,
+    #[serde(default)]
+    definition: String,
+    #[serde(alias = "kpType", alias = "type", default = "default_kp_type")]
+    kp_type: String,
+    #[serde(default = "default_difficulty")]
+    difficulty: u8,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    aliases: Vec<String>,
+    #[serde(default)]
+    quote: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct WorkBuddySuggestedNode {
+    #[serde(default, alias = "title", alias = "nodeName", alias = "node_name")]
+    name: String,
+    #[serde(default)]
+    reason: String,
+}
+
+fn default_kp_type() -> String {
+    "Concept".to_owned()
+}
+
+fn default_difficulty() -> u8 {
+    2
+}
+
 impl AppState {
     pub fn load_or_prepare(data_path: PathBuf, demo_dir: Option<PathBuf>) -> Self {
         let data = load_data(&data_path).unwrap_or_else(|| {
@@ -161,6 +264,8 @@ impl AppState {
                 session: None,
                 last_error: None,
             }),
+            workbuddy_qr: Mutex::new(None),
+            workbuddy_broker_process: Mutex::new(None),
         };
         state.start_ingest();
         state
@@ -179,6 +284,23 @@ impl AppState {
         self.data
             .lock()
             .map_err(|_| "本地数据状态暂时不可用，请重启应用。".to_owned())
+    }
+
+    fn workbuddy_broker_url(&self) -> Result<String, String> {
+        let stored = self.lock()?.workbuddy.broker_url.clone();
+        workbuddy::effective_broker_url(&stored)
+    }
+
+    async fn ensure_workbuddy_broker(&self, broker_url: &str) -> Result<(), String> {
+        let child = workbuddy::ensure_broker_running(broker_url).await?;
+        if let Some(child) = child {
+            let mut process = self
+                .workbuddy_broker_process
+                .lock()
+                .map_err(|_| "WorkBuddy 后台服务状态不可用".to_owned())?;
+            *process = Some(child);
+        }
+        Ok(())
     }
 
     fn fresh_data(&self) -> Result<StoreData, String> {
@@ -568,27 +690,55 @@ pub async fn run_agent(
         let data = state.lock()?;
         (data.clone(), data.llm.clone())
     };
-    let key = api_key()?;
-    let Some(key) = key else {
-        let data = state.lock()?;
-        let mut local = run_local_agent(&request.goal, &data, &request.selected_node_id)?;
-        local.warnings.push(
-            "尚未配置在线模型，本次使用本地 Agent。请点击 Agent 面板顶部“模型”完成配置。"
-                .to_owned(),
-        );
-        local.mode = "local".to_owned();
-        return Ok(local);
-    };
     let mode = AgentMode::parse(&mode_label);
-    let mut response = run_smart_agent(
-        &request.goal,
-        &request.selected_node_id,
-        mode,
-        &data_snapshot,
-        &config,
-        &key,
-    )
-    .await?;
+    let workbuddy_connected = workbuddy::broker_session()?.is_some();
+    let mut response = if workbuddy_connected {
+        let model = data_snapshot.workbuddy.model.trim().to_owned();
+        if model.is_empty() {
+            return Err("请先在 WorkBuddy 设置中选择系统全局模型".to_owned());
+        }
+        let broker_url = state.workbuddy_broker_url()?;
+        state.ensure_workbuddy_broker(&broker_url).await?;
+        let backend = LlmBackend::WorkBuddy {
+            broker_url: &broker_url,
+            model: &model,
+        };
+        run_smart_agent(
+            &request.goal,
+            &request.selected_node_id,
+            mode,
+            &data_snapshot,
+            &backend,
+        )
+        .await?
+    } else {
+        let key = api_key()?;
+        let Some(key) = key else {
+            let data = state.lock()?;
+            let mut local = run_local_agent(&request.goal, &data, &request.selected_node_id)?;
+            local
+                .warnings
+                .push("尚未连接 WorkBuddy 且未配置兼容模型，本次使用本地 Agent。".to_owned());
+            local.mode = "local".to_owned();
+            return Ok(local);
+        };
+        let backend = LlmBackend::OpenAi {
+            config: &config,
+            key: &key,
+        };
+        let mut response = run_smart_agent(
+            &request.goal,
+            &request.selected_node_id,
+            mode,
+            &data_snapshot,
+            &backend,
+        )
+        .await?;
+        response
+            .warnings
+            .push("WorkBuddy 未连接，当前使用兼容 API 模型通道。".to_owned());
+        response
+    };
     let mut data = state.lock()?;
     data.agent_runs.push(AgentRunRecord {
         id: response.run_id.clone(),
@@ -691,6 +841,417 @@ pub async fn llm_test_connection(
         None => api_key()?.ok_or_else(|| "尚未保存 API Key".to_owned())?,
     };
     test_connection(&config, &key).await
+}
+
+#[tauri::command]
+pub fn workbuddy_status(state: State<'_, AppState>) -> Result<WorkBuddyStatus, String> {
+    let data = state.lock()?;
+    Ok(workbuddy::public_status(&data.workbuddy))
+}
+
+#[tauri::command]
+pub fn workbuddy_config_save(
+    state: State<'_, AppState>,
+    request: WorkBuddyConfigRequest,
+) -> Result<WorkBuddyStatus, String> {
+    let broker_url = workbuddy::validate_broker_url(&request.broker_url)?;
+    let mut data = state.lock()?;
+    let model = data.workbuddy.model.clone();
+    data.workbuddy = WorkBuddyConfigRecord { broker_url, model };
+    data.operations
+        .push("WorkBuddy Broker 配置已更新".to_owned());
+    state.save(&data)?;
+    Ok(workbuddy::public_status(&data.workbuddy))
+}
+
+#[tauri::command]
+pub async fn workbuddy_login(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let broker_url = state.workbuddy_broker_url()?;
+    state.ensure_workbuddy_broker(&broker_url).await?;
+    let previous = state
+        .workbuddy_qr
+        .lock()
+        .map_err(|_| "扫码登录状态不可用".to_owned())?
+        .take();
+    if let Some(previous) = previous {
+        let _ = workbuddy::cancel_qr_login(&previous).await;
+    }
+    workbuddy::login(&broker_url).await
+}
+
+#[tauri::command]
+pub async fn workbuddy_qr_start(
+    state: State<'_, AppState>,
+) -> Result<workbuddy::WorkBuddyQrStart, String> {
+    let broker_url = state.workbuddy_broker_url()?;
+    state.ensure_workbuddy_broker(&broker_url).await?;
+    let previous = state
+        .workbuddy_qr
+        .lock()
+        .map_err(|_| "扫码登录状态不可用".to_owned())?
+        .take();
+    if let Some(previous) = previous
+        && let Err(error) = workbuddy::cancel_qr_login(&previous).await
+    {
+        *state
+            .workbuddy_qr
+            .lock()
+            .map_err(|_| "扫码登录状态不可用".to_owned())? = Some(previous);
+        return Err(error);
+    }
+    let (display, active) = workbuddy::begin_qr_login(&broker_url).await?;
+    *state
+        .workbuddy_qr
+        .lock()
+        .map_err(|_| "扫码登录状态不可用".to_owned())? = Some(active);
+    Ok(display)
+}
+
+#[tauri::command]
+pub async fn workbuddy_qr_poll(
+    state: State<'_, AppState>,
+) -> Result<workbuddy::WorkBuddyQrStatus, String> {
+    let active = state
+        .workbuddy_qr
+        .lock()
+        .map_err(|_| "扫码登录状态不可用".to_owned())?
+        .clone()
+        .ok_or_else(|| "当前没有进行中的扫码登录，请重新生成二维码".to_owned())?;
+    let result = workbuddy::poll_qr_login(&active).await?;
+    if result.finished {
+        let mut current = state
+            .workbuddy_qr
+            .lock()
+            .map_err(|_| "扫码登录状态不可用".to_owned())?;
+        if current
+            .as_ref()
+            .is_some_and(|login| login.login_id == active.login_id)
+        {
+            *current = None;
+        }
+    }
+    Ok(result.status)
+}
+
+#[tauri::command]
+pub async fn workbuddy_qr_cancel(state: State<'_, AppState>) -> Result<(), String> {
+    let active = state
+        .workbuddy_qr
+        .lock()
+        .map_err(|_| "扫码登录状态不可用".to_owned())?
+        .take();
+    if let Some(active) = active
+        && let Err(error) = workbuddy::cancel_qr_login(&active).await
+    {
+        *state
+            .workbuddy_qr
+            .lock()
+            .map_err(|_| "扫码登录状态不可用".to_owned())? = Some(active);
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn workbuddy_logout(state: State<'_, AppState>) -> Result<WorkBuddyStatus, String> {
+    let active = state
+        .workbuddy_qr
+        .lock()
+        .map_err(|_| "扫码登录状态不可用".to_owned())?
+        .take();
+    if let Some(active) = active {
+        let _ = workbuddy::cancel_qr_login(&active).await;
+    }
+    workbuddy::clear_broker_session()?;
+    let data = state.lock()?;
+    Ok(workbuddy::public_status(&data.workbuddy))
+}
+
+#[tauri::command]
+pub async fn workbuddy_profile(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    let broker_url = state.workbuddy_broker_url()?;
+    state.ensure_workbuddy_broker(&broker_url).await?;
+    workbuddy::profile(&broker_url).await
+}
+
+#[tauri::command]
+pub async fn workbuddy_models(
+    state: State<'_, AppState>,
+) -> Result<Vec<workbuddy::WorkBuddyModel>, String> {
+    let broker_url = state.workbuddy_broker_url()?;
+    state.ensure_workbuddy_broker(&broker_url).await?;
+    workbuddy::models(&broker_url).await
+}
+
+#[tauri::command]
+pub async fn workbuddy_model_save(
+    state: State<'_, AppState>,
+    request: WorkBuddyModelRequest,
+) -> Result<WorkBuddyStatus, String> {
+    let model = request.model.trim();
+    if model.is_empty() || model.chars().count() > 128 {
+        return Err("请选择有效的 WorkBuddy 模型".to_owned());
+    }
+    let broker_url = state.workbuddy_broker_url()?;
+    state.ensure_workbuddy_broker(&broker_url).await?;
+    let models = workbuddy::models(&broker_url).await?;
+    if !models.iter().any(|candidate| candidate.id == model) {
+        return Err("所选模型已不在当前账号的可用模型列表中".to_owned());
+    }
+    let mut data = state.lock()?;
+    data.workbuddy.model = model.to_owned();
+    data.operations
+        .push(format!("WorkBuddy 全局模型切换为 {model}"));
+    state.save(&data)?;
+    Ok(workbuddy::public_status(&data.workbuddy))
+}
+
+#[tauri::command]
+pub async fn workbuddy_analyze_material(
+    state: State<'_, AppState>,
+    request: WorkBuddyAnalyzeRequest,
+) -> Result<serde_json::Value, String> {
+    let (title, content, model) = {
+        let data = state.lock()?;
+        if let Some(preview) = data
+            .previews
+            .iter()
+            .find(|preview| preview.id == request.material_id)
+        {
+            let content = if preview.content.trim().is_empty() {
+                preview.blocks.join("\n")
+            } else {
+                preview.content.clone()
+            };
+            (preview.title.clone(), content, data.workbuddy.model.clone())
+        } else if let Some(source) = data
+            .sources
+            .iter()
+            .find(|source| source.id == request.material_id)
+        {
+            (
+                source.title.clone(),
+                source.content.clone(),
+                data.workbuddy.model.clone(),
+            )
+        } else {
+            return Err("没有找到要分析的资料".to_owned());
+        }
+    };
+    if model.trim().is_empty() {
+        return Err("请先在 WorkBuddy 设置中选择系统全局模型".to_owned());
+    }
+    if content.trim().is_empty() {
+        return Err("资料没有可分析的正文".to_owned());
+    }
+    let content = truncate_chars(&content, 120_000);
+    let instruction = request
+        .instruction
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| truncate_chars(value, 4_000));
+    let broker_url = state.workbuddy_broker_url()?;
+    state.ensure_workbuddy_broker(&broker_url).await?;
+    workbuddy::analyze_material(&broker_url, model.trim(), &title, content, instruction).await
+}
+
+#[tauri::command]
+pub async fn workbuddy_extract_knowledge(
+    state: State<'_, AppState>,
+    request: WorkBuddyExtractRequest,
+) -> Result<WorkBuddyExtractionResult, String> {
+    let (title, content, existing_names, excerpt, model) = {
+        let data = state.lock()?;
+        let preview = data
+            .previews
+            .iter()
+            .find(|preview| preview.id == request.preview_id)
+            .ok_or_else(|| "没有找到要识别的资料".to_owned())?;
+        let content = if preview.content.trim().is_empty() {
+            preview.blocks.join("\n")
+        } else {
+            preview.content.clone()
+        };
+        (
+            preview.title.clone(),
+            content,
+            preview
+                .candidates
+                .iter()
+                .map(|candidate| candidate.canonical_name.to_lowercase())
+                .collect::<HashSet<_>>(),
+            preview.excerpt.clone(),
+            data.workbuddy.model.clone(),
+        )
+    };
+    if model.trim().is_empty() {
+        return Err("请先在 WorkBuddy 设置中选择系统全局模型".to_owned());
+    }
+    if content.trim().is_empty() {
+        return Err("资料没有可识别的正文".to_owned());
+    }
+    let broker_url = state.workbuddy_broker_url()?;
+    state.ensure_workbuddy_broker(&broker_url).await?;
+    let response = workbuddy::extract_knowledge(
+        &broker_url,
+        model.trim(),
+        &title,
+        truncate_chars(&content, 120_000),
+    )
+    .await?;
+    let text = response
+        .get("text")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "WorkBuddy 未返回知识点识别结果".to_owned())?;
+    let json = extract_json_object(text)?;
+    let payload: WorkBuddyKnowledgePayload = serde_json::from_value(json)
+        .map_err(|error| format!("WorkBuddy 知识点结果格式无效：{error}"))?;
+    let mut seen = existing_names;
+    let mut candidates = Vec::new();
+    for point in payload.knowledge_points.into_iter().take(15) {
+        let canonical_name = point.canonical_name.trim();
+        let definition = point.definition.trim();
+        if canonical_name.is_empty() || definition.is_empty() {
+            continue;
+        }
+        let canonical_name = truncate_chars(canonical_name, 200);
+        if !seen.insert(canonical_name.to_lowercase()) {
+            continue;
+        }
+        let mut signals = point
+            .tags
+            .into_iter()
+            .map(|tag| truncate_chars(tag.trim(), 40).to_owned())
+            .filter(|tag| !tag.is_empty())
+            .collect::<Vec<_>>();
+        signals.push("WorkBuddy".to_owned());
+        signals.sort();
+        signals.dedup();
+        candidates.push(CandidateRecord {
+            id: new_id("cand"),
+            canonical_name: canonical_name.to_owned(),
+            definition: truncate_chars(definition, 4_000).to_owned(),
+            kp_type: normalize_kp_type(&point.kp_type),
+            difficulty: point.difficulty.clamp(1, 5),
+            quote: truncate_chars(
+                if point.quote.trim().is_empty() {
+                    &excerpt
+                } else {
+                    point.quote.trim()
+                },
+                2_000,
+            )
+            .to_owned(),
+            aliases: point
+                .aliases
+                .into_iter()
+                .map(|alias| truncate_chars(alias.trim(), 120).to_owned())
+                .filter(|alias| !alias.is_empty())
+                .take(10)
+                .collect(),
+            signals,
+        });
+    }
+    if candidates.is_empty() {
+        return Err("模型没有识别出新的有效知识点".to_owned());
+    }
+    let added_count = candidates.len();
+    let suggested_nodes = payload
+        .suggested_nodes
+        .into_iter()
+        .filter_map(|node| {
+            let name = truncate_chars(node.name.trim(), 200).to_owned();
+            (!name.is_empty()).then(|| SuggestedTreeNode {
+                name,
+                reason: truncate_chars(node.reason.trim(), 300).to_owned(),
+            })
+        })
+        .take(8)
+        .collect::<Vec<_>>();
+    let mut data = state.lock()?;
+    let preview = data
+        .previews
+        .iter_mut()
+        .find(|preview| preview.id == request.preview_id)
+        .ok_or_else(|| "资料在识别过程中已被移除".to_owned())?;
+    preview.candidates.extend(candidates);
+    data.operations.push(format!(
+        "WorkBuddy 模型识别《{}》：新增 {} 个候选知识点",
+        title, added_count
+    ));
+    state.save(&data)?;
+    Ok(WorkBuddyExtractionResult {
+        snapshot: snapshot(&data, None),
+        summary: truncate_chars(payload.summary.trim(), 1_000).to_owned(),
+        suggested_nodes,
+        added_count,
+        model: model.trim().to_owned(),
+    })
+}
+
+fn extract_json_object(text: &str) -> Result<serde_json::Value, String> {
+    let start = text
+        .find('{')
+        .ok_or_else(|| "模型未返回 JSON 对象".to_owned())?;
+    let end = text
+        .rfind('}')
+        .ok_or_else(|| "模型返回的 JSON 不完整".to_owned())?;
+    if end <= start {
+        return Err("模型返回的 JSON 范围无效".to_owned());
+    }
+    serde_json::from_str(&text[start..=end]).map_err(|error| format!("JSON 解析失败：{error}"))
+}
+
+fn normalize_kp_type(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "method" | "方法" => "Method",
+        "case" | "案例" => "Case",
+        "tool" | "工具" => "Tool",
+        _ => "Concept",
+    }
+    .to_owned()
+}
+
+#[tauri::command]
+pub async fn workbuddy_create_task(
+    state: State<'_, AppState>,
+    request: WorkBuddyTaskRequest,
+) -> Result<serde_json::Value, String> {
+    let broker_url = state.workbuddy_broker_url()?;
+    state.ensure_workbuddy_broker(&broker_url).await?;
+    workbuddy::create_task(&broker_url, &request.prompt, request.name.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn workbuddy_list_tasks(
+    state: State<'_, AppState>,
+    page: Option<u32>,
+    size: Option<u32>,
+) -> Result<serde_json::Value, String> {
+    let broker_url = state.workbuddy_broker_url()?;
+    state.ensure_workbuddy_broker(&broker_url).await?;
+    workbuddy::list_tasks(&broker_url, page.unwrap_or(1), size.unwrap_or(20)).await
+}
+
+#[tauri::command]
+pub async fn workbuddy_get_task(
+    state: State<'_, AppState>,
+    task_id: String,
+) -> Result<serde_json::Value, String> {
+    let broker_url = state.workbuddy_broker_url()?;
+    state.ensure_workbuddy_broker(&broker_url).await?;
+    workbuddy::get_task(&broker_url, &task_id).await
+}
+
+#[tauri::command]
+pub async fn workbuddy_redeem(
+    state: State<'_, AppState>,
+    request: WorkBuddyRedeemRequest,
+) -> Result<serde_json::Value, String> {
+    let broker_url = state.workbuddy_broker_url()?;
+    state.ensure_workbuddy_broker(&broker_url).await?;
+    workbuddy::redeem(&broker_url, &request.code, &new_id("wb-redeem")).await
 }
 
 #[tauri::command]
@@ -1669,5 +2230,20 @@ mod tests {
         assert!(response.errors.is_empty());
         assert_eq!(response.previews.len(), 1);
         assert!(!response.previews[0].blocks.is_empty());
+    }
+
+    #[test]
+    fn model_json_can_be_wrapped_in_markdown() {
+        let value =
+            extract_json_object("```json\n{\"summary\":\"ok\",\"knowledge_points\":[]}\n```")
+                .expect("json");
+        assert_eq!(value["summary"], "ok");
+    }
+
+    #[test]
+    fn model_knowledge_types_are_normalized() {
+        assert_eq!(normalize_kp_type("方法"), "Method");
+        assert_eq!(normalize_kp_type("case"), "Case");
+        assert_eq!(normalize_kp_type("unknown"), "Concept");
     }
 }

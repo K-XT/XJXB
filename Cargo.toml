@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "apps/desktop",
+    "apps/workbuddy-broker",
     "crates/sc-core",
     "crates/sc-parser",
     "crates/sc-index",
@@ -31,6 +32,7 @@ sc-agent = { path = "crates/sc-agent" }
 sc-ingest = { path = "crates/sc-ingest" }
 sc-cli = { path = "crates/sc-cli" }
 sc-desktop = { path = "apps/desktop" }
+workbuddy-broker = { path = "apps/workbuddy-broker" }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"

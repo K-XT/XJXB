@@ -6,6 +6,7 @@ mod commands;
 mod knowledge_exchange;
 mod llm;
 mod model;
+mod workbuddy;
 
 use std::path::PathBuf;
 
@@ -17,7 +18,10 @@ use crate::commands::{
     export_knowledge_capsule, export_tree, external_agent_status, ingest_poll, ingest_status,
     llm_config_clear_key, llm_config_get, llm_config_save, llm_test_connection, move_node,
     parse_file, pick_files_and_parse, rate_review, rename_node, reset_data, restart_ingest,
-    run_agent, scan_gaps, sync_external_agent,
+    run_agent, scan_gaps, sync_external_agent, workbuddy_analyze_material, workbuddy_config_save,
+    workbuddy_create_task, workbuddy_extract_knowledge, workbuddy_get_task, workbuddy_list_tasks,
+    workbuddy_login, workbuddy_logout, workbuddy_model_save, workbuddy_models, workbuddy_profile,
+    workbuddy_qr_cancel, workbuddy_qr_poll, workbuddy_qr_start, workbuddy_redeem, workbuddy_status,
 };
 
 fn demo_dir_from_args() -> Option<PathBuf> {
@@ -73,6 +77,22 @@ fn main() {
             llm_config_save,
             llm_config_clear_key,
             llm_test_connection,
+            workbuddy_status,
+            workbuddy_config_save,
+            workbuddy_login,
+            workbuddy_qr_start,
+            workbuddy_qr_poll,
+            workbuddy_qr_cancel,
+            workbuddy_logout,
+            workbuddy_profile,
+            workbuddy_models,
+            workbuddy_model_save,
+            workbuddy_analyze_material,
+            workbuddy_extract_knowledge,
+            workbuddy_create_task,
+            workbuddy_list_tasks,
+            workbuddy_get_task,
+            workbuddy_redeem,
             export_knowledge_capsule,
             external_agent_status,
             sync_external_agent,

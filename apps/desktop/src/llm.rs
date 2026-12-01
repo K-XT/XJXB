@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::model::LlmConfigRecord;
+use crate::workbuddy;
 
 const KEYRING_SERVICE: &str = "com.xjxb.stellar-companion";
 const KEYRING_USER: &str = "llm-api-key";
@@ -22,6 +23,17 @@ pub struct LlmConfigPublic {
 pub struct ChatMessage {
     pub role: &'static str,
     pub content: String,
+}
+
+pub enum LlmBackend<'a> {
+    OpenAi {
+        config: &'a LlmConfigRecord,
+        key: &'a str,
+    },
+    WorkBuddy {
+        broker_url: &'a str,
+        model: &'a str,
+    },
 }
 
 impl ChatMessage {
@@ -164,6 +176,31 @@ pub async fn complete(
         return Err("模型未返回文本内容".to_owned());
     }
     Ok(truncate(&content, MAX_RESPONSE_CHARS))
+}
+
+pub async fn complete_with_backend(
+    backend: &LlmBackend<'_>,
+    messages: Vec<ChatMessage>,
+    response_json: bool,
+    max_tokens: u32,
+) -> Result<String, String> {
+    match backend {
+        LlmBackend::OpenAi { config, key } => {
+            complete(config, key, messages, response_json, max_tokens).await
+        }
+        LlmBackend::WorkBuddy { broker_url, model } => {
+            workbuddy::chat(
+                broker_url,
+                model,
+                messages
+                    .into_iter()
+                    .map(|message| (message.role.to_owned(), message.content))
+                    .collect(),
+                max_tokens,
+            )
+            .await
+        }
+    }
 }
 
 pub async fn test_connection(config: &LlmConfigRecord, key: &str) -> Result<String, String> {
