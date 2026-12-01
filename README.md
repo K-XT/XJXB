@@ -4,6 +4,8 @@
 
 当前仓库已经具备可运行的 Windows 桌面端、本地文件与浏览器采集、知识树编辑、知识点管理、FSRS-5 复习、缺口扫描和导出能力。WorkBuddy 云模型桥仍等待发布域名与 SDK 配置，因此当前版本不会伪造云端分析结果。
 
+本次整合新增的内容摘要见 [XJXB 整合功能说明](./INTEGRATION_NOTES.md)。
+
 ## v0.2.2 整合能力
 
 - Nexus 知识胶囊：支持 `nexus.knowledge-capsule.v1` 导入与导出，单文件最多 500 条、50 MB。
