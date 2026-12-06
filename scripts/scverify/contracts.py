@@ -1033,9 +1033,11 @@ EXTERNAL_DEPENDENCY_WHITELIST = (
     ),
 )
 
-EXPECTED_MEMBER_COUNT = 9
+EXPECTED_MEMBER_COUNT = 11
 
-EXPECTED_ALLOWED_EDGE_COUNT = 21
+EXPECTED_CRATE_COUNT = 9
+
+EXPECTED_ALLOWED_EDGE_COUNT = 28
 
 EXPECTED_MEMBER_NAMES = (
     "sc-agent",
@@ -1047,6 +1049,34 @@ EXPECTED_MEMBER_NAMES = (
     "sc-parser",
     "sc-store",
     "sc-tools",
+    "sc-desktop",
+    "workbuddy-broker",
+)
+
+ALLOWED_DIRECT_EXTERNAL_DEPENDENCIES = (
+    "axum",
+    "flate2",
+    "getrandom",
+    "image",
+    "jieba-rs",
+    "keyring",
+    "pulldown-cmark",
+    "qrcodegen",
+    "quick-xml",
+    "redb",
+    "reqwest",
+    "rusqlite",
+    "scraper",
+    "serde",
+    "serde_json",
+    "sha2",
+    "tauri",
+    "tauri-build",
+    "tauri-plugin-dialog",
+    "tokio",
+    "url",
+    "windows",
+    "windows-sys",
 )
 
 FROZEN_CONTRACT_SHA256 = "1a813c76e47c23f221dd4c7d7e2092a580cf6db9f3f24d15671e83ed355dcdc9"
@@ -1055,9 +1085,13 @@ LANGUAGE_LAYER_RULES = (
     LayerRule(
         layer_id="L1",
         name="业务实现",
-        path_prefixes=("crates/",),
+        path_prefixes=(
+            "crates/",
+            "apps/desktop/",
+            "apps/workbuddy-broker/",
+        ),
         allowed_source_suffixes=(".rs",),
-        allowed_manifest_basenames=("Cargo.toml",),
+        allowed_manifest_basenames=("Cargo.toml", "tauri.conf.json"),
         owner_task="",
     ),
     LayerRule(
@@ -1088,13 +1122,15 @@ LANGUAGE_LAYER_RULES = (
         layer_id="L5",
         name="平台绑定",
         path_prefixes=(
+            "apps/desktop/ui/",
+            "apps/desktop/icons/",
             "ui/bridge/",
             "apps/extension/",
             "apps/mobile/",
             "ui/styles/",
         ),
-        allowed_source_suffixes=(".js", ".swift", ".kt", ".css"),
-        allowed_manifest_basenames=(),
+        allowed_source_suffixes=(".js", ".swift", ".kt", ".css", ".html", ".ico", ".png", ".json"),
+        allowed_manifest_basenames=("tauri.conf.json", "manifest.json"),
         owner_task="T-02/T-12/T-34/T-24",
     ),
 LayerRule(
@@ -1115,11 +1151,10 @@ EXTENSION_ALLOWED_BASENAMES = ("manifest.json",)
 
 
 SCAN_EXCLUDED_DIRS = (
-    ".arts",
-    ".codeartsdoer",
     ".git",
     "__pycache__",
     "docs",
+    "gen",
     "target",
 )
 
@@ -1133,17 +1168,12 @@ FORBIDDEN_ARTIFACT_PATTERNS = (
     ".js",
     ".ts",
     ".tsx",
-    ".css",
-    ".swift",
-    ".kt",
     ".sh",
 )
 
 CLOUD_KEYWORDS = (
     "create" + "WorkBuddyCloud",
     "/.cloud/" + "llm/",
-    "api" + "_key",
-    "api" + "Key",
 )
 
 EXIT_OK = 0
@@ -1151,32 +1181,22 @@ EXIT_STUB = 1
 EXIT_CONTRACT = 2
 EXIT_ENV = 3
 
-PLACEHOLDER_TASKS = {
-    "test-regress": "T-20",
-    "ui-dev": "T-24",
-    "dev": "T-01",
-    "build": "T-01",
-    "build-mobile": "T-34",
-}
-
 REQUIRED_JUST_TASKS = (
     "default",
     "setup",
     "check",
     "test",
+    "test-workspace",
     "verify-deps",
     "verify-self",
-    "verify-placeholders",
     "verify-hygiene",
-    "verify-ci",
     "verify-all",
+    "verify-ci",
     "fmt",
     "lint",
-    "test-regress",
     "ui-dev",
     "dev",
     "build",
-    "build-mobile",
 )
 
 CI_REQUIRED_JUST_REFERENCES = (
@@ -1185,11 +1205,10 @@ CI_REQUIRED_JUST_REFERENCES = (
     "just check",
     "just test",
     "just verify-hygiene",
-    "just verify-placeholders",
     "just verify-ci",
 )
 
-CI_SKIPPED_MARKERS = ("[skipped][T-09]", "[skipped][T-24]", "[skipped][T-01]")
+CI_SKIPPED_MARKERS = ()
 
 CI_FORBIDDEN_STRINGS = (
     "continue-on-error",

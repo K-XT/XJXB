@@ -14,13 +14,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use url::Url;
 
+mod session_store;
+
+use session_store::SessionStore;
+
 const WORKBUDDY_HOST: &str = "https://www.workbuddy.cn";
 const PLUGIN_CN_BASE: &str = "https://www.codebuddy.cn";
 const PLUGIN_API_PREFIX: &str = "/v2/plugin";
 const SCOPES: &str =
     "user.profile.readable user.task.invokable user.task.readable user.credit.exchange";
-const SESSION_TTL_SECONDS: u64 = 86_400;
 const QR_LOGIN_TTL_SECONDS: u64 = 600;
+const SESSION_STORE_VERSION: u32 = 1;
 
 #[derive(Clone)]
 struct Config {
@@ -74,7 +78,9 @@ struct AppState {
     http: Client,
     pending: Mutex<HashMap<String, PendingLogin>>,
     sessions: Mutex<HashMap<String, Session>>,
+    refresh_lock: tokio::sync::Mutex<()>,
     qr_logins: Mutex<HashMap<String, QrLogin>>,
+    session_store: SessionStore,
 }
 
 struct PendingLogin {
@@ -113,17 +119,19 @@ struct BrowserLogin {
     desktop_state: String,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Deserialize, Serialize)]
 struct Session {
     access_token: String,
     refresh_token: Option<String>,
     access_expires_at: u64,
     open_id: String,
     updated_at: u64,
+    #[serde(default = "default_session_revision")]
+    revision: u64,
     provider: SessionProvider,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Deserialize, Serialize)]
 enum SessionProvider {
     OpenApi,
     Plugin {
@@ -131,6 +139,12 @@ enum SessionProvider {
         domain: String,
         profile: Value,
     },
+}
+
+#[derive(Deserialize, Serialize)]
+struct PersistedSessions {
+    version: u32,
+    sessions: HashMap<String, Session>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -209,10 +223,21 @@ fn default_expires_in() -> u64 {
     3600
 }
 
+fn default_session_revision() -> u64 {
+    1
+}
+
 #[tokio::main]
 async fn main() -> Result<(), String> {
     let config = Config::from_env()?;
     let bind = config.bind;
+    let session_store = SessionStore::discover()?;
+    let mut sessions = load_persisted_sessions(&session_store);
+    let before_cleanup = sessions.len();
+    cleanup_sessions(&mut sessions);
+    if sessions.len() != before_cleanup {
+        persist_sessions(&session_store, &sessions)?;
+    }
     let state = AppState {
         config,
         http: Client::builder()
@@ -220,8 +245,10 @@ async fn main() -> Result<(), String> {
             .build()
             .map_err(|error| format!("HTTP client: {error}"))?,
         pending: Mutex::new(HashMap::new()),
-        sessions: Mutex::new(HashMap::new()),
+        sessions: Mutex::new(sessions),
+        refresh_lock: tokio::sync::Mutex::new(()),
         qr_logins: Mutex::new(HashMap::new()),
+        session_store,
     };
     let app = Router::new()
         .route("/health", get(health))
@@ -231,6 +258,7 @@ async fn main() -> Result<(), String> {
         .route("/api/qr/start", post(qr_start))
         .route("/api/qr/status/{login_id}", get(qr_status))
         .route("/api/qr/cancel/{login_id}", post(qr_cancel))
+        .route("/api/session", axum::routing::delete(logout_session))
         .route("/api/profile", get(profile))
         .route("/api/models", get(models))
         .route("/api/analyze", post(analyze))
@@ -253,8 +281,14 @@ async fn main() -> Result<(), String> {
 async fn health(State(state): State<std::sync::Arc<AppState>>) -> Response {
     Json(json!({
         "ok": true,
-        "api_version": 2,
-        "capabilities": ["models", "knowledge-points", "chat", "plugin-login"],
+        "api_version": 3,
+        "capabilities": [
+            "models",
+            "knowledge-points",
+            "chat",
+            "plugin-login",
+            "persistent-sessions"
+        ],
         "configured": !state.config.client_id.is_empty()
             && !state.config.client_secret.is_empty(),
         "plugin_login": state.config.client_id.is_empty()
@@ -561,20 +595,15 @@ async fn qr_status(
                         access_expires_at: account.access_expires_at,
                         open_id: account.open_id.clone(),
                         updated_at: unix_seconds(),
+                        revision: 1,
                         provider: SessionProvider::Plugin {
                             base,
                             domain: account.domain.clone(),
                             profile: account.profile.clone(),
                         },
                     };
-                    match state.sessions.lock() {
-                        Ok(mut sessions) => {
-                            cleanup_sessions(&mut sessions);
-                            sessions.insert(session_id.clone(), session);
-                        }
-                        Err(_) => {
-                            return api_error(StatusCode::INTERNAL_SERVER_ERROR, "会话存储不可用");
-                        }
+                    if let Err(error) = insert_session(&state, session_id.clone(), session) {
+                        return api_error(StatusCode::INTERNAL_SERVER_ERROR, &error);
                     }
                     if !mark_qr_ready(&state, &login_id, &session_id) {
                         return api_error(StatusCode::GONE, "二维码登录已过期");
@@ -656,6 +685,27 @@ async fn qr_cancel(
         });
     }
     StatusCode::NO_CONTENT.into_response()
+}
+
+async fn logout_session(
+    State(state): State<std::sync::Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(session_id) = bearer_token(&headers) else {
+        return api_error(StatusCode::UNAUTHORIZED, "missing broker session");
+    };
+    let removed = match state.sessions.lock() {
+        Ok(mut sessions) => {
+            cleanup_sessions(&mut sessions);
+            sessions.remove(&session_id);
+            persist_sessions(&state.session_store, &sessions)
+        }
+        Err(_) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, "会话存储不可用"),
+    };
+    match removed {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => api_error(StatusCode::INTERNAL_SERVER_ERROR, &error),
+    }
 }
 
 fn redirect_to_authorize(state: &AppState, broker_state: &str) -> Response {
@@ -745,17 +795,12 @@ async fn oauth_callback(
         access_expires_at: unix_seconds().saturating_add(tokens.expires_in),
         open_id: tokens.open_id,
         updated_at: unix_seconds(),
+        revision: 1,
         provider: SessionProvider::OpenApi,
     };
-    match state.sessions.lock() {
-        Ok(mut sessions) => {
-            cleanup_sessions(&mut sessions);
-            sessions.insert(session_id.clone(), session);
-        }
-        Err(_) => {
-            fail_target(&state, &pending.target, "会话存储不可用");
-            return callback_page(false, "会话存储不可用");
-        }
+    if let Err(error) = insert_session(&state, session_id.clone(), session) {
+        fail_target(&state, &pending.target, &error);
+        return callback_page(false, &error);
     }
     match pending.target {
         LoginTarget::Browser(browser) => {
@@ -1073,24 +1118,22 @@ fn urlencoding_value(value: &str) -> String {
 }
 
 async fn profile(State(state): State<std::sync::Arc<AppState>>, headers: HeaderMap) -> Response {
-    let Some((_, session)) = take_session(&state, &headers) else {
-        return api_error(
-            StatusCode::UNAUTHORIZED,
-            "missing or expired broker session",
-        );
+    let (session_id, session) = match authenticated_session(&state, &headers).await {
+        Ok(session) => session,
+        Err((status, error)) => return api_error(status, &error),
     };
     if let SessionProvider::Plugin { profile, .. } = &session.provider {
-        return Json(profile.clone()).into_response();
+        let result = Json(profile.clone()).into_response();
+        finish_session(&state, session_id, session);
+        return result;
     }
     proxy_get(&state, &headers, "/openapi/v2/user/profile", &[]).await
 }
 
 async fn models(State(state): State<std::sync::Arc<AppState>>, headers: HeaderMap) -> Response {
-    let Some((_, session)) = take_session(&state, &headers) else {
-        return api_error(
-            StatusCode::UNAUTHORIZED,
-            "missing or expired broker session",
-        );
+    let (session_id, session) = match authenticated_session(&state, &headers).await {
+        Ok(session) => session,
+        Err((status, error)) => return api_error(status, &error),
     };
     let SessionProvider::Plugin {
         base,
@@ -1099,12 +1142,15 @@ async fn models(State(state): State<std::sync::Arc<AppState>>, headers: HeaderMa
         ..
     } = &session.provider
     else {
+        finish_session(&state, session_id, session);
         return api_error(
             StatusCode::NOT_IMPLEMENTED,
             "模型目录仅支持 WorkBuddy 插件登录账号",
         );
     };
-    match fetch_plugin_models(&state, base, domain, profile, &session.access_token).await {
+    let result = fetch_plugin_models(&state, base, domain, profile, &session.access_token).await;
+    finish_session(&state, session_id, session);
+    match result {
         Ok(models) => Json(json!({ "models": models })).into_response(),
         Err(message) => api_error(StatusCode::BAD_GATEWAY, &message),
     }
@@ -1122,18 +1168,10 @@ async fn analyze(
     if request.content.trim().is_empty() {
         return api_error(StatusCode::BAD_REQUEST, "资料正文为空，无法分析");
     }
-    let Some((session_id, mut session)) = take_session(&state, &headers) else {
-        return api_error(
-            StatusCode::UNAUTHORIZED,
-            "missing or expired broker session",
-        );
+    let (session_id, session) = match authenticated_session(&state, &headers).await {
+        Ok(session) => session,
+        Err((status, error)) => return api_error(status, &error),
     };
-    if session.access_expires_at <= unix_seconds().saturating_add(60)
-        && let Err(error) = refresh_session(&state, &mut session).await
-    {
-        finish_session(&state, session_id, session);
-        return api_error(StatusCode::UNAUTHORIZED, &error);
-    }
     let SessionProvider::Plugin {
         base,
         domain,
@@ -1176,18 +1214,10 @@ async fn extract_knowledge(
     if request.content.trim().is_empty() {
         return api_error(StatusCode::BAD_REQUEST, "资料正文为空，无法识别知识点");
     }
-    let Some((session_id, mut session)) = take_session(&state, &headers) else {
-        return api_error(
-            StatusCode::UNAUTHORIZED,
-            "missing or expired broker session",
-        );
+    let (session_id, session) = match authenticated_session(&state, &headers).await {
+        Ok(session) => session,
+        Err((status, error)) => return api_error(status, &error),
     };
-    if session.access_expires_at <= unix_seconds().saturating_add(60)
-        && let Err(error) = refresh_session(&state, &mut session).await
-    {
-        finish_session(&state, session_id, session);
-        return api_error(StatusCode::UNAUTHORIZED, &error);
-    }
     let SessionProvider::Plugin {
         base,
         domain,
@@ -1244,18 +1274,10 @@ async fn chat(
     if user.trim().is_empty() {
         return api_error(StatusCode::BAD_REQUEST, "对话内容不能为空");
     }
-    let Some((session_id, mut session)) = take_session(&state, &headers) else {
-        return api_error(
-            StatusCode::UNAUTHORIZED,
-            "missing or expired broker session",
-        );
+    let (session_id, session) = match authenticated_session(&state, &headers).await {
+        Ok(session) => session,
+        Err((status, error)) => return api_error(status, &error),
     };
-    if session.access_expires_at <= unix_seconds().saturating_add(60)
-        && let Err(error) = refresh_session(&state, &mut session).await
-    {
-        finish_session(&state, session_id, session);
-        return api_error(StatusCode::UNAUTHORIZED, &error);
-    }
     let SessionProvider::Plugin {
         base,
         domain,
@@ -1729,18 +1751,10 @@ async fn proxy_get(
     path: &str,
     query: &[(&str, &str)],
 ) -> Response {
-    let Some((session_id, mut session)) = take_session(state, headers) else {
-        return api_error(
-            StatusCode::UNAUTHORIZED,
-            "missing or expired broker session",
-        );
+    let (session_id, session) = match authenticated_session(state, headers).await {
+        Ok(session) => session,
+        Err((status, error)) => return api_error(status, &error),
     };
-    if session.access_expires_at <= unix_seconds().saturating_add(60)
-        && let Err(error) = refresh_session(state, &mut session).await
-    {
-        finish_session(state, session_id, session);
-        return api_error(StatusCode::UNAUTHORIZED, &error);
-    }
     if matches!(&session.provider, SessionProvider::Plugin { .. }) {
         finish_session(state, session_id, session);
         return api_error(
@@ -1766,18 +1780,10 @@ async fn proxy_json(
     path: &str,
     body: Bytes,
 ) -> Response {
-    let Some((session_id, mut session)) = take_session(state, headers) else {
-        return api_error(
-            StatusCode::UNAUTHORIZED,
-            "missing or expired broker session",
-        );
+    let (session_id, session) = match authenticated_session(state, headers).await {
+        Ok(session) => session,
+        Err((status, error)) => return api_error(status, &error),
     };
-    if session.access_expires_at <= unix_seconds().saturating_add(60)
-        && let Err(error) = refresh_session(state, &mut session).await
-    {
-        finish_session(state, session_id, session);
-        return api_error(StatusCode::UNAUTHORIZED, &error);
-    }
     if matches!(&session.provider, SessionProvider::Plugin { .. }) {
         finish_session(state, session_id, session);
         return api_error(
@@ -1797,6 +1803,60 @@ async fn proxy_json(
     forward_result(response).await
 }
 
+fn load_persisted_sessions(store: &SessionStore) -> HashMap<String, Session> {
+    match store.load::<PersistedSessions>() {
+        Ok(Some(mut file)) if file.version == SESSION_STORE_VERSION => {
+            for session in file.sessions.values_mut() {
+                session.revision = session.revision.max(1);
+            }
+            file.sessions
+        }
+        Ok(Some(file)) => {
+            eprintln!(
+                "ignoring unsupported WorkBuddy session store version {}",
+                file.version
+            );
+            quarantine_session_store(store);
+            HashMap::new()
+        }
+        Ok(None) => HashMap::new(),
+        Err(error) => {
+            eprintln!("{error}");
+            quarantine_session_store(store);
+            HashMap::new()
+        }
+    }
+}
+
+fn quarantine_session_store(store: &SessionStore) {
+    if let Err(error) = store.quarantine() {
+        eprintln!("{error}");
+    }
+}
+
+fn persist_sessions(
+    store: &SessionStore,
+    sessions: &HashMap<String, Session>,
+) -> Result<(), String> {
+    if sessions.is_empty() {
+        return store.clear();
+    }
+    store.save(&PersistedSessions {
+        version: SESSION_STORE_VERSION,
+        sessions: sessions.clone(),
+    })
+}
+
+fn insert_session(state: &AppState, session_id: String, session: Session) -> Result<(), String> {
+    let mut sessions = state
+        .sessions
+        .lock()
+        .map_err(|_| "会话存储不可用".to_owned())?;
+    cleanup_sessions(&mut sessions);
+    sessions.insert(session_id, session);
+    persist_sessions(&state.session_store, &sessions)
+}
+
 fn take_session(state: &AppState, headers: &HeaderMap) -> Option<(String, Session)> {
     let session_id = headers
         .get(reqwest::header::AUTHORIZATION)
@@ -1806,15 +1866,75 @@ fn take_session(state: &AppState, headers: &HeaderMap) -> Option<(String, Sessio
         .filter(|value| !value.is_empty())?
         .to_owned();
     let session = state.sessions.lock().ok()?.get(&session_id)?.clone();
-    if unix_seconds().saturating_sub(session.updated_at) > SESSION_TTL_SECONDS {
-        return None;
-    }
     Some((session_id, session))
 }
 
+async fn take_fresh_session(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Option<(String, Session)>, (StatusCode, String)> {
+    let Some((session_id, mut session)) = take_session(state, headers) else {
+        return Ok(None);
+    };
+    if session.access_expires_at > unix_seconds().saturating_add(60) {
+        return Ok(Some((session_id, session)));
+    }
+    let _refresh_guard = state.refresh_lock.lock().await;
+    let Some((session_id, current)) = take_session(state, headers) else {
+        return Ok(None);
+    };
+    session = current;
+    if session.access_expires_at <= unix_seconds().saturating_add(60) {
+        refresh_session(state, &mut session)
+            .await
+            .map_err(|error| (refresh_failure_status(&error), error))?;
+        session.revision = session.revision.saturating_add(1);
+        finish_session(state, session_id.clone(), session.clone());
+    }
+    Ok(Some((session_id, session)))
+}
+
+async fn authenticated_session(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(String, Session), (StatusCode, String)> {
+    match take_fresh_session(state, headers).await {
+        Ok(Some(session)) => Ok(session),
+        Ok(None) => Err((
+            StatusCode::UNAUTHORIZED,
+            "missing or expired broker session".to_owned(),
+        )),
+        Err(error) => Err(error),
+    }
+}
+
+fn refresh_failure_status(error: &str) -> StatusCode {
+    if error.contains("HTTP 401") || error.contains("HTTP 403") || error.contains("请重新登录")
+    {
+        StatusCode::UNAUTHORIZED
+    } else {
+        StatusCode::BAD_GATEWAY
+    }
+}
+
 fn finish_session(state: &AppState, session_id: String, session: Session) {
+    let mut session = session;
+    session.updated_at = unix_seconds();
     if let Ok(mut sessions) = state.sessions.lock() {
-        sessions.insert(session_id, session);
+        cleanup_sessions(&mut sessions);
+        let stale = sessions
+            .get(&session_id)
+            .is_some_and(|current| current.revision > session.revision);
+        if stale {
+            if let Some(current) = sessions.get_mut(&session_id) {
+                current.updated_at = unix_seconds();
+            }
+        } else {
+            sessions.insert(session_id, session);
+        }
+        if let Err(error) = persist_sessions(&state.session_store, &sessions) {
+            eprintln!("{error}");
+        }
     }
 }
 
@@ -1970,7 +2090,13 @@ fn cleanup_qr_logins(map: &mut HashMap<String, QrLogin>) {
 
 fn cleanup_sessions(map: &mut HashMap<String, Session>) {
     let now = unix_seconds();
-    map.retain(|_, value| now.saturating_sub(value.updated_at) <= SESSION_TTL_SECONDS);
+    map.retain(|_, value| {
+        value
+            .refresh_token
+            .as_deref()
+            .is_some_and(|token| !token.is_empty())
+            || value.access_expires_at > now
+    });
 }
 
 fn random_hex(length: usize) -> Result<String, String> {
@@ -2043,6 +2169,7 @@ mod tests {
             http: Client::new(),
             pending: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
+            refresh_lock: tokio::sync::Mutex::new(()),
             qr_logins: Mutex::new(HashMap::from([(
                 "1".repeat(32),
                 QrLogin {
@@ -2052,6 +2179,11 @@ mod tests {
                     provider: QrLoginProvider::OpenApi,
                 },
             )])),
+            session_store: SessionStore::at(std::env::temp_dir().join(format!(
+                "xjxb-broker-test-{}-{}.bin",
+                std::process::id(),
+                unix_seconds()
+            ))),
         };
         let login_id = "1".repeat(32);
         assert!(mark_qr_ready(&state, &login_id, &"3".repeat(64)));
@@ -2061,6 +2193,163 @@ mod tests {
             &logins[&login_id].status,
             QrLoginStatus::Ready { session_id } if session_id == &"3".repeat(64)
         ));
+    }
+
+    #[test]
+    fn persisted_plugin_session_is_served_after_store_reload() {
+        let root = std::env::temp_dir().join(format!(
+            "xjxb-broker-recovery-{}-{}",
+            std::process::id(),
+            unix_seconds()
+        ));
+        let store = SessionStore::at(root.join("sessions.bin"));
+        let session_id = "d".repeat(64);
+        let session = Session {
+            access_token: "persisted-access".to_owned(),
+            refresh_token: Some("persisted-refresh".to_owned()),
+            access_expires_at: unix_seconds() + 3600,
+            open_id: "open-id".to_owned(),
+            updated_at: unix_seconds().saturating_sub(365 * 24 * 60 * 60),
+            revision: 1,
+            provider: SessionProvider::Plugin {
+                base: PLUGIN_CN_BASE.to_owned(),
+                domain: String::new(),
+                profile: json!({ "nickname": "持久化用户" }),
+            },
+        };
+        let original = HashMap::from([(session_id.clone(), session)]);
+        if let Err(error) = persist_sessions(&store, &original) {
+            panic!("{error}");
+        }
+        let recovered = load_persisted_sessions(&store);
+        assert!(recovered.contains_key(&session_id));
+        let state = std::sync::Arc::new(AppState {
+            config: Config {
+                bind: "127.0.0.1:8788".parse().expect("valid socket"),
+                public_url: "http://127.0.0.1:8788".to_owned(),
+                client_id: String::new(),
+                client_secret: String::new(),
+            },
+            http: Client::new(),
+            pending: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(recovered),
+            refresh_lock: tokio::sync::Mutex::new(()),
+            qr_logins: Mutex::new(HashMap::new()),
+            session_store: store,
+        });
+        let mut headers = HeaderMap::new();
+        let authorization =
+            match reqwest::header::HeaderValue::from_str(&format!("Bearer {session_id}")) {
+                Ok(value) => value,
+                Err(error) => panic!("{error}"),
+            };
+        headers.insert(reqwest::header::AUTHORIZATION, authorization);
+        let runtime = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(error) => panic!("{error}"),
+        };
+        let response = runtime.block_on(profile(State(state), headers));
+        assert_eq!(response.status(), StatusCode::OK);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn refreshable_sessions_are_not_dropped_for_being_idle() {
+        let now = unix_seconds();
+        let provider = SessionProvider::Plugin {
+            base: PLUGIN_CN_BASE.to_owned(),
+            domain: String::new(),
+            profile: json!({}),
+        };
+        let mut sessions = HashMap::from([
+            (
+                "refreshable".to_owned(),
+                Session {
+                    access_token: "expired-access".to_owned(),
+                    refresh_token: Some("refreshable-token".to_owned()),
+                    access_expires_at: now.saturating_sub(3600),
+                    open_id: String::new(),
+                    updated_at: now.saturating_sub(365 * 24 * 60 * 60),
+                    revision: 1,
+                    provider: provider.clone(),
+                },
+            ),
+            (
+                "expired".to_owned(),
+                Session {
+                    access_token: "expired-access".to_owned(),
+                    refresh_token: None,
+                    access_expires_at: now.saturating_sub(3600),
+                    open_id: String::new(),
+                    updated_at: now.saturating_sub(3600),
+                    revision: 1,
+                    provider,
+                },
+            ),
+        ]);
+        cleanup_sessions(&mut sessions);
+        assert!(sessions.contains_key("refreshable"));
+        assert!(!sessions.contains_key("expired"));
+    }
+
+    #[test]
+    fn stale_response_cannot_overwrite_refreshed_session() {
+        let root = std::env::temp_dir().join(format!(
+            "xjxb-broker-revision-{}-{}",
+            std::process::id(),
+            unix_seconds()
+        ));
+        let state = AppState {
+            config: Config {
+                bind: "127.0.0.1:8788".parse().expect("valid socket"),
+                public_url: "http://127.0.0.1:8788".to_owned(),
+                client_id: String::new(),
+                client_secret: String::new(),
+            },
+            http: Client::new(),
+            pending: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(HashMap::new()),
+            refresh_lock: tokio::sync::Mutex::new(()),
+            qr_logins: Mutex::new(HashMap::new()),
+            session_store: SessionStore::at(root.join("sessions.bin")),
+        };
+        let session_id = "a".repeat(64);
+        let provider = SessionProvider::Plugin {
+            base: PLUGIN_CN_BASE.to_owned(),
+            domain: String::new(),
+            profile: json!({}),
+        };
+        let fresh = Session {
+            access_token: "fresh-access".to_owned(),
+            refresh_token: Some("fresh-refresh".to_owned()),
+            access_expires_at: unix_seconds() + 3600,
+            open_id: String::new(),
+            updated_at: unix_seconds(),
+            revision: 2,
+            provider: provider.clone(),
+        };
+        state
+            .sessions
+            .lock()
+            .expect("session mutex")
+            .insert(session_id.clone(), fresh);
+        let stale = Session {
+            access_token: "stale-access".to_owned(),
+            refresh_token: Some("stale-refresh".to_owned()),
+            access_expires_at: unix_seconds() + 3600,
+            open_id: String::new(),
+            updated_at: unix_seconds(),
+            revision: 1,
+            provider,
+        };
+        finish_session(&state, session_id.clone(), stale);
+        let sessions = state.sessions.lock().expect("session mutex");
+        assert_eq!(sessions[&session_id].access_token, "fresh-access");
+        drop(sessions);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

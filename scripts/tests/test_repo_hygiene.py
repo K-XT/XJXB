@@ -63,12 +63,11 @@ class TestRepoHygiene(unittest.TestCase):
             self.assertFalse(ok)
             self.assertIn("pyyaml", "\n".join(details))
 
-    def test_l5_platform_binding_is_red(self):
+    def test_l5_platform_binding_is_allowed(self):
         with support.temp_repo() as root:
             support.write(root / "ui/bridge/bridge.js", "// bridge\n")
             ok, evidence, details = check_repo_hygiene.check_file_whitelist(root)
-            self.assertFalse(ok)
-            self.assertIn("L5", "\n".join(details))
+            self.assertTrue(ok, details)
 
     def test_l4_markdown_is_allowed(self):
         with support.temp_repo() as root:
@@ -87,7 +86,7 @@ class TestRepoHygiene(unittest.TestCase):
             self.assertTrue(
                 any(
                     line.startswith("I-3b platform_binding_sources=")
-                    and line.endswith("all_in=apps_extension")
+                    and line.endswith("all_in=platform_layer")
                     for line in lines
                 )
             )
@@ -152,7 +151,7 @@ class TestRepoHygiene(unittest.TestCase):
 
     def test_l6_content_cloud_keyword_is_red(self):
         with support.temp_repo() as root:
-            keyword = "api" + "_key"
+            keyword = "/.cloud/" + "llm/"
             support.write(root / "fixtures/web/bad.html", keyword + "\n")
             ok, evidence, details = check_repo_hygiene.check_cloud_keyword(root)
             self.assertFalse(ok)

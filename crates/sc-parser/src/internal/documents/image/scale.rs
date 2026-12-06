@@ -110,16 +110,13 @@ pub(crate) fn area_resize(source: &RgbaImage, width: u32, height: u32) -> RgbaIm
                     count += 1;
                 }
             }
-            let (red, green, blue, alpha) = if sum[3] == 0 {
-                (0, 0, 0, 0)
-            } else {
-                (
-                    (sum[0] / sum[3]) as u8,
-                    (sum[1] / sum[3]) as u8,
-                    (sum[2] / sum[3]) as u8,
-                    (sum[3] / count.max(1)) as u8,
-                )
-            };
+            let alpha_total = sum[3];
+            let (red, green, blue, alpha) = (
+                sum[0].checked_div(alpha_total).unwrap_or(0) as u8,
+                sum[1].checked_div(alpha_total).unwrap_or(0) as u8,
+                sum[2].checked_div(alpha_total).unwrap_or(0) as u8,
+                alpha_total.checked_div(count.max(1)).unwrap_or(0) as u8,
+            );
             let out = out_row + tx as usize * 4;
             output[out] = red;
             output[out + 1] = green;

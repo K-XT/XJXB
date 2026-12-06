@@ -36,16 +36,15 @@ class TestCiContract(unittest.TestCase):
         self.assertIn("hits=1", evidence)
         self.assertIn("continue-on-error", "\n".join(details))
 
-    def test_m09_missing_skipped_marker_is_red(self):
-        tampered = self.ci_text.replace("[skipped][T-24]", "[skipped][T-99]")
-        ok, evidence, details = check_ci_contract.check_ci_skipped_steps(tampered)
-        self.assertFalse(ok)
-        self.assertIn("skipped 步骤缺失：T-24", "\n".join(details))
+    def test_m09_obsolete_skipped_steps_are_removed(self):
+        ok, evidence, details = check_ci_contract.check_ci_skipped_steps(self.ci_text)
+        self.assertTrue(ok, details)
+        self.assertIn("skipped=0", evidence)
 
     def test_duplicate_logic_in_verify_task_is_red(self):
         tampered = self.justfile_text.replace(
-            "verify-deps:\n\tpython3 -B scripts/verify_deps.py",
-            "verify-deps:\n\tpython3 -B scripts/verify_deps.py\n\tcargo metadata --format-version 1",
+            "verify-deps:\n\tpython -B scripts/verify_deps.py",
+            "verify-deps:\n\tpython -B scripts/verify_deps.py\n\tcargo metadata --format-version 1",
         )
         ok, evidence, details = check_ci_contract.check_no_duplicate_logic(tampered)
         self.assertFalse(ok)

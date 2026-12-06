@@ -18,7 +18,6 @@ _IGNORE = shutil.ignore_patterns(
     ".git",
     "__pycache__",
     "*.egg-info",
-    ".codeartsdoer",
     "docs",
 )
 

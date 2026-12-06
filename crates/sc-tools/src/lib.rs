@@ -2,6 +2,8 @@
 //! 组件：A5 工具层。
 //! 本 crate 不做：不直连云服务，外部调用必须经模型网关或存储访问。
 
+#![allow(clippy::possible_missing_else)]
+
 mod contract;
 mod delegate;
 mod ingest_reg;

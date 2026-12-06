@@ -16,8 +16,7 @@ from scverify import cargo, contracts, report
 from scverify.scan import read_text
 
 ALLOWED_HEADER = "| crate | 允许依赖的 workspace crate |"
-SPEC_RELATIVE = Path("docs/specs/workspace_skeleton/spec.md")
-SPEC_FALLBACK = Path(".codeartsdoer/specs/workspace_skeleton/spec.md")
+SPEC_RELATIVE = Path("docs/dependency-contract.md")
 FORBIDDEN_IN_CORE = ("reqwest", "tokio", "tauri")
 
 
@@ -91,7 +90,12 @@ def check_member_paths(metadata_json, root):
         name = package["name"]
         if name not in contracts.EXPECTED_MEMBER_NAMES:
             continue
-        expected = (Path(root) / "crates" / name / "Cargo.toml").resolve()
+        if name == "sc-desktop":
+            expected = (Path(root) / "apps" / "desktop" / "Cargo.toml").resolve()
+        elif name == "workbuddy-broker":
+            expected = (Path(root) / "apps" / "workbuddy-broker" / "Cargo.toml").resolve()
+        else:
+            expected = (Path(root) / "crates" / name / "Cargo.toml").resolve()
         actual = Path(package["manifest_path"]).resolve()
         checked += 1
         if actual != expected:
@@ -238,29 +242,30 @@ def check_dev_edges(metadata_json, root=None):
 
 def check_external_deps(metadata_json, root=None):
     workspace_names = set(contracts.EXPECTED_MEMBER_NAMES)
-    external = sorted(
-        package["name"]
+    direct = {
+        dependency["name"]
         for package in metadata_json["packages"]
-        if package["name"] not in workspace_names
-    )
-    whitelist = {entry.name for entry in contracts.EXTERNAL_DEPENDENCY_WHITELIST}
-    external_names = set(external)
-    unlisted = sorted(external_names - whitelist)
-    stale = sorted(whitelist - external_names)
+        if package["name"] in workspace_names
+        for dependency in package.get("dependencies", ())
+        if dependency["name"] not in workspace_names
+    }
+    allowed = set(contracts.ALLOWED_DIRECT_EXTERNAL_DEPENDENCIES)
+    unlisted = sorted(direct - allowed)
+    stale = sorted(allowed - direct)
     ok = not unlisted and not stale
     evidence = (
-        f"packages={len(metadata_json['packages'])} external={len(external)} "
-        f"whitelisted={len(external_names & whitelist)} "
+        f"packages={len(metadata_json['packages'])} direct={len(direct)} "
+        f"allowed={len(allowed)} "
         f"unlisted={len(unlisted)} stale={len(stale)}"
     )
-    details = [f"未登记外部依赖 {name}" for name in unlisted]
-    details.extend(f"白名单条目未出现 {name}" for name in stale)
+    details = [f"未登记直接依赖 {name}" for name in unlisted]
+    details.extend(f"允许清单条目未出现 {name}" for name in stale)
     return _result(ok, evidence, details)
 
 
 def run_checks(root, metadata_json, allowed_edges):
     return [
-        ("成员集合精确为 9", "check_member_set", check_member_set(metadata_json)),
+        ("成员集合精确为 11", "check_member_set", check_member_set(metadata_json)),
         ("成员路径符合 crates/<name>", "check_member_paths", check_member_paths(metadata_json, root)),
         ("依赖边双向差集为空", "check_edge_set", check_edge_set(metadata_json, allowed_edges)),
         ("无反向或同级依赖", "check_reverse_edges", check_reverse_edges(metadata_json, allowed_edges)),
@@ -268,7 +273,7 @@ def run_checks(root, metadata_json, allowed_edges):
         ("sc-agent 不依赖 sc-store（R3）", "check_agent_no_store", check_agent_no_store(metadata_json, root)),
         ("依赖图无环", "check_no_cycle", check_no_cycle(metadata_json)),
         ("无 dev/build 依赖边", "check_dev_edges", check_dev_edges(metadata_json)),
-        ("无外部依赖", "check_external_deps", check_external_deps(metadata_json)),
+        ("直接外部依赖在允许清单", "check_external_deps", check_external_deps(metadata_json)),
     ]
 
 
@@ -278,8 +283,6 @@ def main(argv=None):
     args = parser.parse_args(argv)
     root = Path(args.root).resolve()
     spec_path = root / SPEC_RELATIVE
-    if not spec_path.exists():
-        spec_path = root / SPEC_FALLBACK
 
     if not spec_path.exists():
         report.report_fail("允许依赖矩阵可读取", "load_allowed_edges", f"missing={spec_path}")

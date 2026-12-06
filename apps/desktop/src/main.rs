@@ -1,11 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent_demo;
+mod agent_runtime;
 mod agent_smart;
 mod commands;
+mod extraction_quality;
 mod knowledge_exchange;
 mod llm;
 mod model;
+mod ocr;
+mod persistence;
+mod response_style;
 mod workbuddy;
 
 use std::path::PathBuf;
@@ -16,9 +21,13 @@ use crate::commands::{
     AppState, bootstrap, clear_external_agent, commit_all_previews, commit_preview,
     create_knowledge_point, create_node, data_path_for, delete_node, dismiss_preview,
     export_knowledge_capsule, export_tree, external_agent_status, ingest_poll, ingest_status,
-    llm_config_clear_key, llm_config_get, llm_config_save, llm_test_connection, move_node,
-    parse_file, pick_files_and_parse, rate_review, rename_node, reset_data, restart_ingest,
-    run_agent, scan_gaps, sync_external_agent, workbuddy_analyze_material, workbuddy_config_save,
+    llm_config_clear_key, llm_config_get, llm_config_save, llm_test_connection,
+    merge_knowledge_points, model_health, move_node, parse_file, pick_files_and_parse, rate_review,
+    rename_node, reset_data, response_style_questionnaire, restart_ingest,
+    restore_knowledge_revision, restore_storage_backup, retry_preview_ocr, run_agent,
+    save_response_style, scan_gaps, search_knowledge, split_knowledge_point, storage_status,
+    sync_external_agent, undo_last_change, update_knowledge_point, update_ocr_block,
+    update_preview_candidate, verify_ocr_page, workbuddy_analyze_material, workbuddy_config_save,
     workbuddy_create_task, workbuddy_extract_knowledge, workbuddy_get_task, workbuddy_list_tasks,
     workbuddy_login, workbuddy_logout, workbuddy_model_save, workbuddy_models, workbuddy_profile,
     workbuddy_qr_cancel, workbuddy_qr_poll, workbuddy_qr_start, workbuddy_redeem, workbuddy_status,
@@ -57,10 +66,20 @@ fn main() {
             bootstrap,
             parse_file,
             dismiss_preview,
+            update_preview_candidate,
+            update_ocr_block,
+            verify_ocr_page,
+            retry_preview_ocr,
             commit_preview,
             commit_all_previews,
             rate_review,
+            response_style_questionnaire,
+            save_response_style,
+            storage_status,
+            restore_storage_backup,
+            undo_last_change,
             run_agent,
+            search_knowledge,
             ingest_status,
             restart_ingest,
             ingest_poll,
@@ -69,6 +88,10 @@ fn main() {
             export_tree,
             create_node,
             create_knowledge_point,
+            update_knowledge_point,
+            restore_knowledge_revision,
+            split_knowledge_point,
+            merge_knowledge_points,
             rename_node,
             move_node,
             delete_node,
@@ -77,6 +100,7 @@ fn main() {
             llm_config_save,
             llm_config_clear_key,
             llm_test_connection,
+            model_health,
             workbuddy_status,
             workbuddy_config_save,
             workbuddy_login,

@@ -12,8 +12,10 @@ build = "build.rs"
 [dependencies]
 sc-agent = { workspace = true }
 sc-core = { workspace = true }
+sc-index = { workspace = true }
 sc-ingest = { workspace = true }
 sc-parser = { workspace = true }
+sc-store = { workspace = true }
 sc-tools = { workspace = true }
 keyring = { version = "4.2", default-features = false, features = ["v1", "windows-native-keyring-store"] }
 getrandom = "0.4.3"
@@ -21,10 +23,21 @@ qrcodegen = "1.8"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.10.9"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
-tokio = { version = "1.45.1", features = ["net", "time"] }
+tokio = { version = "1.45.1", features = ["net", "rt", "rt-multi-thread", "time"] }
 url = "2.5"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Data_Pdf",
+    "Foundation",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

@@ -11,5 +11,6 @@ pub mod crud;
 pub mod envelope;
 pub mod error;
 pub mod ledger;
+pub mod local;
 pub mod query;
 pub mod registry;

@@ -77,11 +77,11 @@ stark-companion/
 just setup          # 装工具链 + 拉依赖 + 生成 fixtures 索引
 just check          # cargo fmt --check + clippy -D warnings + deny
 just test           # nextest 全量单测
-just test-regress   # 回归清单 RT-01~RT-14（见第 7 节）
+just test-workspace # 全工作区回归
 just ui-dev         # trunk serve，浏览器里调 UI（不连云）
 just dev            # cargo tauri dev，完整应用
 just build          # 产线构建（desktop）
-just build-mobile   # iOS/Android
+just build          # Windows 桌面与 WorkBuddy Broker
 cargo run -p sc-cli -- …   # 无头跑单条链路，是最快的调试方式
 ```
 
@@ -185,9 +185,8 @@ cargo run -p sc-cli -- replay --run <run_id>
 ### 7.1 跑回归
 
 ```bash
-just test-regress                 # 全部
-just test-regress RT-05 RT-06     # 指定用例
-SB_RECORD=1 just test-regress     # 录制新的模型响应到 fixtures/replay
+cargo test --workspace            # 全部自动化测试
+cargo test -p sc-desktop          # 桌面端与 UI 业务测试
 ```
 
 失败时的排查顺序：先看 `--trace` 的轨迹 → 再看 replay 里的原始响应 → 最后才怀疑 prompt。**不要一上来改 prompt。**
@@ -205,7 +204,7 @@ SB_RECORD=1 just test-regress     # 录制新的模型响应到 fixtures/replay
 - cargo tauri build --no-bundle     # 确保壳可编译
 ```
 
-缓存 `~/.cargo` 与 `target/`；PR 上跑全量，`main` 上额外跑 `test-regress`（用 replay，不烧积分）。
+缓存 `~/.cargo` 与 `target/`；PR 与 `main` 均运行当前 workspace 测试和 replay 样本。
 
 ## 9. 发布
 

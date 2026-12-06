@@ -4,29 +4,44 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use sc_core::knowledge::{Difficulty, KpType};
 use sc_core::review::{ReviewMemory, ReviewRating, schedule_review};
+use sc_index::api::{BuildOptions, Index, IndexDoc, Query};
 use sc_ingest::{
     Bootstrap, BootstrapError, Credential, IngestConfig, IngestServer,
     bootstrap as ingest_bootstrap,
+};
+use sc_tools::{
+    CandidateInput, ExistingKp, KpCandidate, KpMatchOutcome, MatchClass, MatchOptions, kp_match,
 };
 use serde::Serialize;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::agent_demo::run_local_agent;
-use crate::agent_smart::{AgentMode, run_smart_agent};
+use crate::agent_runtime::{OwnedLlmBackend, run_tool_agent};
+use crate::agent_smart::{AgentMode, run_smart_agent, should_decompose};
+use crate::extraction_quality;
 use crate::knowledge_exchange::{
     ExternalAgentStatus, export_capsule, external_agent_statuses, looks_like_capsule,
     sync_external_agent as sync_external_knowledge,
 };
 use crate::llm::{
-    LlmBackend, LlmConfigPublic, api_key, clear_api_key, public_config, save_api_key,
-    test_connection,
+    ChatMessage, LlmBackend, LlmConfigPublic, api_key, clear_api_key, complete, public_config,
+    save_api_key, test_connection,
 };
 use crate::model::{
-    AgentRunRecord, AgentRunResponse, AppSnapshot, CandidateRecord, KnowledgePointRecord,
-    LlmConfigRecord, ParseFileRequest, PreviewRecord, ReviewRecord, SourceRecord, StoreData,
-    WorkBuddyConfigRecord, new_id, parse_import, snapshot, truncate_chars,
+    AgentPlanView, AgentRunRecord, AgentRunResponse, AgentRunStepRecord, AgentStepView,
+    AppSnapshot, CandidateRecord, DecisionLogRecord, KnowledgeEdgeRecord, KnowledgePointRecord,
+    KnowledgeRevisionRecord, KnowledgeSourceLinkRecord, LlmConfigRecord, OcrBlockRecord,
+    OcrRunRecord, ParseFileRequest, PreviewRecord, ReviewRecord, SourceRecord, StoreData,
+    WorkBuddyConfigRecord, new_id, parse_import, sha256_hex, snapshot, truncate_chars,
+};
+use crate::ocr;
+use crate::persistence::{CURRENT_DATA_VERSION, StorageState, StorageStatus};
+use crate::response_style::{
+    ResponseStyleQuestionnaire, SaveResponseStyleRequest, agent_instruction, apply_response_style,
+    questionnaire,
 };
 use crate::workbuddy::{self, WorkBuddyStatus};
 
@@ -34,8 +49,9 @@ const EXTENSION_ID: &str = "kkehkpdlfdjmcihdcmneohiphhgpckhl";
 
 pub struct AppState {
     pub data: Mutex<StoreData>,
-    data_path: PathBuf,
     demo_dir: Option<PathBuf>,
+    ocr_asset_dir: PathBuf,
+    storage: Mutex<StorageState>,
     ingest: Mutex<IngestRuntimeState>,
     workbuddy_qr: Mutex<Option<workbuddy::ActiveQrLogin>>,
     workbuddy_broker_process: Mutex<Option<std::process::Child>>,
@@ -72,14 +88,37 @@ pub struct IngestPollResponse {
     pub status: IngestStatus,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelHealth {
+    pub status: String,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub broker_version: Option<String>,
+    pub required_broker_version: Option<String>,
+    pub health_check: bool,
+    pub session_valid: bool,
+    pub model_catalog_available: bool,
+    pub last_checked_at: u64,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub suggested_action: Option<String>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GapFinding {
     pub node_id: String,
     pub title: String,
+    pub gap_type: String,
     pub reason: String,
     pub severity: String,
+    pub related_knowledge: Vec<String>,
     pub related_sources: Vec<String>,
+    pub evidence: Vec<String>,
+    pub impact: String,
+    pub next_step: String,
+    pub scanned_at_ms: u64,
 }
 
 #[derive(Serialize)]
@@ -88,6 +127,8 @@ pub struct GapReport {
     pub findings: Vec<GapFinding>,
     pub scanned_nodes: usize,
     pub coverage_percent: u8,
+    pub scanned_at_ms: u64,
+    pub rules: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -149,6 +190,58 @@ pub struct CreateKnowledgePointRequest {
     pub difficulty: u8,
     pub tags: Vec<String>,
     pub quote: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateKnowledgePointRequest {
+    pub kp_id: String,
+    pub node_id: String,
+    pub canonical_name: String,
+    pub definition: String,
+    pub kp_type: String,
+    pub difficulty: u8,
+    pub tags: Vec<String>,
+    pub aliases: Vec<String>,
+    pub quote: String,
+    pub status: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreKnowledgeRevisionRequest {
+    pub revision_id: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitKnowledgePointPart {
+    pub canonical_name: String,
+    pub definition: String,
+    pub kp_type: String,
+    pub difficulty: u8,
+    pub quote: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitKnowledgePointRequest {
+    pub kp_id: String,
+    pub node_id: String,
+    pub parts: Vec<SplitKnowledgePointPart>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeKnowledgePointsRequest {
+    pub target_kp_id: String,
+    pub source_kp_ids: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -232,6 +325,8 @@ struct WorkBuddyKnowledgePoint {
     aliases: Vec<String>,
     #[serde(default)]
     quote: String,
+    #[serde(default)]
+    confidence: f64,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -252,14 +347,45 @@ fn default_difficulty() -> u8 {
 
 impl AppState {
     pub fn load_or_prepare(data_path: PathBuf, demo_dir: Option<PathBuf>) -> Self {
-        let data = load_data(&data_path).unwrap_or_else(|| {
-            crate::model::fresh_data(demo_dir.as_deref())
-                .unwrap_or_else(|_| crate::model::empty_data())
-        });
+        let legacy_path = legacy_data_path_for(&data_path);
+        let ocr_asset_dir = data_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join("ocr-assets");
+        let mut storage = StorageState::open(data_path, legacy_path, None);
+        let mut data = match storage.load_payload() {
+            Ok(Some(payload)) => match serde_json::from_slice::<StoreData>(&payload) {
+                Ok(mut data) if (2..=CURRENT_DATA_VERSION).contains(&data.version) => {
+                    if data.version != CURRENT_DATA_VERSION {
+                        data.version = CURRENT_DATA_VERSION;
+                    }
+                    data
+                }
+                Ok(data) => {
+                    storage.mark_corrupt(format!("数据版本 {} 不受支持", data.version));
+                    crate::model::empty_data()
+                }
+                Err(error) => {
+                    storage.mark_corrupt(error.to_string());
+                    crate::model::empty_data()
+                }
+            },
+            Ok(None) => crate::model::fresh_data(demo_dir.as_deref())
+                .unwrap_or_else(|_| crate::model::empty_data()),
+            Err(_) => crate::model::empty_data(),
+        };
+        let migrated = migrate_store_data(&mut data);
+        if (migrated || storage.needs_object_sync())
+            && !storage.status().write_blocked
+            && let Err(error) = storage.save(&data)
+        {
+            storage.mark_corrupt(format!("schema 迁移无法提交：{error}"));
+        }
         let state = Self {
             data: Mutex::new(data),
-            data_path,
             demo_dir,
+            ocr_asset_dir,
+            storage: Mutex::new(storage),
             ingest: Mutex::new(IngestRuntimeState {
                 session: None,
                 last_error: None,
@@ -272,12 +398,10 @@ impl AppState {
     }
 
     fn save(&self, data: &StoreData) -> Result<(), String> {
-        if let Some(parent) = self.data_path.parent() {
-            fs::create_dir_all(parent).map_err(|error| format!("无法创建本地数据目录：{error}"))?;
-        }
-        let bytes = serde_json::to_vec_pretty(data)
-            .map_err(|error| format!("无法序列化本地数据：{error}"))?;
-        fs::write(&self.data_path, bytes).map_err(|error| format!("无法保存本地数据：{error}"))
+        self.storage
+            .lock()
+            .map_err(|_| "本地存储状态暂时不可用，请重启应用。".to_owned())?
+            .save(data)
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, StoreData>, String> {
@@ -393,6 +517,46 @@ pub struct CommitPreviewRequest {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UpdatePreviewCandidateRequest {
+    pub preview_id: String,
+    pub candidate_id: String,
+    pub canonical_name: String,
+    pub definition: String,
+    pub kp_type: String,
+    pub difficulty: u8,
+    pub quote: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateOcrBlockRequest {
+    pub preview_id: String,
+    pub block_id: String,
+    pub text: String,
+    #[serde(default)]
+    pub verified: bool,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyOcrPageRequest {
+    pub preview_id: String,
+    pub page_number: u32,
+    pub verified: bool,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetryOcrRequest {
+    pub preview_id: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CommitAllRequest {
     pub node_id: String,
 }
@@ -411,6 +575,27 @@ pub struct RunAgentRequest {
     pub selected_node_id: String,
     #[serde(default)]
     pub mode: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchKnowledgeResponse {
+    pub hits: Vec<SearchKnowledgeHit>,
+    pub docs_indexed: usize,
+    pub terms_indexed: usize,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchKnowledgeHit {
+    pub kp_id: String,
+    pub score: u32,
+    pub matched_terms: Vec<String>,
+    pub canonical_match: bool,
+    pub alias_match: bool,
+    pub tag_match: bool,
+    pub text_match: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -440,12 +625,177 @@ pub fn bootstrap(state: State<'_, AppState>) -> Result<AppSnapshot, String> {
     let data = state.lock()?;
     let mut view = snapshot(&data, None);
     view.service.model_connected = api_key().ok().flatten().is_some();
-    view.service.message = if view.service.model_connected {
-        "内置 Agent 已配置在线模型；知识库仍保存在本机。".to_owned()
+    let storage = state
+        .storage
+        .lock()
+        .map_err(|_| "本地存储状态暂时不可用。".to_owned())?
+        .status();
+    view.service.message = if storage.write_blocked {
+        storage
+            .error
+            .clone()
+            .unwrap_or_else(|| "本地数据处于恢复模式，写入已暂停。".to_owned())
+    } else if view.service.model_connected {
+        "内置 Agent 已配置在线模型；知识库仍保存在本机事务数据库中。".to_owned()
     } else {
         "内置 Agent 可用；在 Agent 面板配置在线模型后可生成真实分析与多 Agent 汇总。".to_owned()
     };
     Ok(view)
+}
+
+fn parse_request_with_ocr(
+    request: &ParseFileRequest,
+    asset_dir: &Path,
+) -> Result<PreviewRecord, String> {
+    if ocr::is_supported_image_bytes(&request.bytes)
+        || ocr::is_supported_image(&request.name)
+            && request
+                .content_type
+                .as_deref()
+                .is_some_and(|value| value.starts_with("image/"))
+    {
+        let document = ocr::extract_image(&request.bytes, &request.name, asset_dir)?;
+        return preview_from_ocr(request, document, "图片");
+    }
+    match parse_import(request) {
+        Ok(preview) => Ok(preview),
+        Err(native_error) if ocr::is_pdf_bytes(&request.bytes) || ocr::is_pdf(&request.name) => {
+            match ocr::extract_pdf(&request.bytes, &request.name, asset_dir) {
+                Ok(document) => preview_from_ocr(request, document, "PDF"),
+                Err(ocr_error) => Err(format!(
+                    "PDF 文本层解析失败：{native_error}；OCR 回退失败：{ocr_error}"
+                )),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn preview_from_ocr(
+    request: &ParseFileRequest,
+    document: ocr::OcrDocument,
+    format: &str,
+) -> Result<PreviewRecord, String> {
+    let partial = document.pages.iter().any(|page| page.status == "failed");
+    let markdown = format!("# {}\n\n{}", document.title, document.text);
+    let extraction_request = ParseFileRequest {
+        name: "ocr-content.md".to_owned(),
+        bytes: markdown.into_bytes(),
+        content_type: Some("text/markdown; charset=utf-8".to_owned()),
+        source_kind: request.source_kind.clone(),
+    };
+    let mut preview = parse_import(&extraction_request)?;
+    let ocr_needs_review = document
+        .blocks
+        .iter()
+        .any(|block| block.needs_review && !block.manually_verified);
+    for candidate in &mut preview.candidates {
+        let assessment = extraction_quality::assess(
+            &candidate.canonical_name,
+            &candidate.definition,
+            &candidate.quote,
+            &document.text,
+            &document.title,
+            ocr_needs_review,
+        );
+        candidate.quality = assessment.level.to_owned();
+        candidate.quality_score = assessment.score;
+        candidate.validation_issues = assessment.issues;
+        candidate.evidence_page = evidence_page_for_quote(&document.blocks, &candidate.quote);
+    }
+    preview.file_name = request.name.clone();
+    preview.source_location = request.name.clone();
+    preview.format = format.to_owned();
+    preview.title = document.title;
+    preview.author = "OCR 未识别作者".to_owned();
+    preview.language = document.language;
+    preview.confidence = 0;
+    preview.block_count = document.blocks.len();
+    preview.char_count = document.text.chars().count();
+    preview.input_bytes = request.bytes.len();
+    preview.blocks = document
+        .blocks
+        .iter()
+        .take(12)
+        .map(|block| block.text.clone())
+        .collect();
+    preview.excerpt = truncate_chars(&document.text, 420).to_owned();
+    preview.content = document.text;
+    preview.warnings = document.warnings;
+    preview.ocr_pages = document.pages;
+    preview.ocr_blocks = document.blocks;
+    preview.ocr_run_id = document.run_id;
+    preview.ocr_engine_version = document.engine_version;
+    preview.ocr_model_version = document.model_version;
+    preview.source_asset_path = document.source_asset_path;
+    preview.source_hash = sha256_hex(&request.bytes);
+    preview.parse_status = if partial {
+        "partial_ocr".to_owned()
+    } else {
+        "reviewing_ocr".to_owned()
+    };
+    Ok(preview)
+}
+
+fn push_ocr_run(data: &mut StoreData, preview: &PreviewRecord) {
+    if preview.ocr_run_id.is_empty() || data.ocr_runs.iter().any(|run| run.id == preview.ocr_run_id)
+    {
+        return;
+    }
+    data.ocr_runs.push(OcrRunRecord {
+        id: preview.ocr_run_id.clone(),
+        preview_id: preview.id.clone(),
+        status: "reviewing".to_owned(),
+        engine_id: ocr::OCR_ENGINE_ID.to_owned(),
+        engine_version: preview.ocr_engine_version.clone(),
+        model_version: preview.ocr_model_version.clone(),
+        language_hints: vec![preview.language.clone()],
+        profile: "balanced".to_owned(),
+        started_at_ms: unix_ms(),
+        completed_at_ms: unix_ms(),
+        error_code: None,
+        error_message: None,
+        source_hash: preview.source_hash.clone(),
+    });
+}
+
+fn preview_already_exists(data: &StoreData, preview: &PreviewRecord) -> bool {
+    !preview.source_hash.is_empty()
+        && (data
+            .previews
+            .iter()
+            .any(|item| item.source_hash == preview.source_hash)
+            || data
+                .sources
+                .iter()
+                .any(|item| item.source_hash == preview.source_hash))
+}
+
+fn cleanup_ocr_assets(root: &Path, preview: &PreviewRecord) {
+    if preview.ocr_run_id.is_empty()
+        || !preview.ocr_run_id.starts_with("ocr-")
+        || preview
+            .ocr_run_id
+            .chars()
+            .any(|character| matches!(character, '/' | '\\' | ':'))
+    {
+        return;
+    }
+    let directory = root.join(&preview.ocr_run_id);
+    if directory.starts_with(root) {
+        let _ = fs::remove_dir_all(directory);
+    }
+}
+
+fn update_ocr_run_status(data: &mut StoreData, run_id: &str, completed: bool) {
+    if let Some(run) = data.ocr_runs.iter_mut().find(|run| run.id == run_id) {
+        run.status = if completed {
+            "completed".to_owned()
+        } else {
+            "reviewing".to_owned()
+        };
+        run.completed_at_ms = unix_ms();
+    }
 }
 
 #[tauri::command]
@@ -475,11 +825,18 @@ pub async fn parse_file(
         let first = previews.remove(0);
         return Ok(first);
     }
-    let preview = tauri::async_runtime::spawn_blocking(move || parse_import(&request))
-        .await
-        .map_err(|error| format!("解析任务异常结束：{error}"))??;
+    let asset_dir = state.ocr_asset_dir.clone();
+    let preview =
+        tauri::async_runtime::spawn_blocking(move || parse_request_with_ocr(&request, &asset_dir))
+            .await
+            .map_err(|error| format!("解析任务异常结束：{error}"))??;
     {
         let mut data = state.lock()?;
+        if preview_already_exists(&data, &preview) {
+            cleanup_ocr_assets(&state.ocr_asset_dir, &preview);
+            return Err("该文件内容已经导入，请勿重复添加".to_owned());
+        }
+        push_ocr_run(&mut data, &preview);
         data.previews.push(preview.clone());
         data.operations.push(format!(
             "解析《{}》：{} 个候选知识点",
@@ -506,7 +863,8 @@ pub async fn pick_files_and_parse(
             .add_filter(
                 "支持的文件",
                 &[
-                    "html", "htm", "md", "markdown", "txt", "json", "pdf", "docx",
+                    "html", "htm", "md", "markdown", "txt", "json", "pdf", "docx", "png", "jpg",
+                    "jpeg", "webp", "gif",
                 ],
             )
             .blocking_pick_files()
@@ -520,6 +878,7 @@ pub async fn pick_files_and_parse(
             errors: Vec::new(),
         });
     }
+    let asset_dir = state.ocr_asset_dir.clone();
     let parsed = tauri::async_runtime::spawn_blocking(move || {
         let mut errors = Vec::new();
         let mut local_paths = Vec::new();
@@ -531,13 +890,18 @@ pub async fn pick_files_and_parse(
                 }
             }
         }
-        parse_local_paths(local_paths, errors)
+        parse_local_paths(local_paths, errors, &asset_dir)
     })
     .await
     .map_err(|error| format!("文件分析任务异常结束：{error}"))?;
     if !parsed.previews.is_empty() {
         let mut data = state.lock()?;
         for preview in &parsed.previews {
+            if preview_already_exists(&data, preview) {
+                cleanup_ocr_assets(&state.ocr_asset_dir, preview);
+                continue;
+            }
+            push_ocr_run(&mut data, preview);
             data.previews.push(preview.clone());
             data.operations.push(format!(
                 "解析《{}》：{} 个候选知识点",
@@ -556,9 +920,284 @@ pub fn dismiss_preview(
     preview_id: String,
 ) -> Result<AppSnapshot, String> {
     let mut data = state.lock()?;
+    let preview = data
+        .previews
+        .iter()
+        .find(|preview| preview.id == preview_id)
+        .cloned();
     data.previews.retain(|preview| preview.id != preview_id);
     state.save(&data)?;
+    if let Some(preview) = preview {
+        cleanup_ocr_assets(&state.ocr_asset_dir, &preview);
+    }
     Ok(snapshot(&data, None))
+}
+
+#[tauri::command]
+pub fn update_preview_candidate(
+    state: State<'_, AppState>,
+    request: UpdatePreviewCandidateRequest,
+) -> Result<AppSnapshot, String> {
+    let mut data = state.lock()?;
+    let preview = data
+        .previews
+        .iter_mut()
+        .find(|preview| preview.id == request.preview_id)
+        .ok_or_else(|| "没有找到要修改的待处理资料".to_owned())?;
+    let candidate = preview
+        .candidates
+        .iter_mut()
+        .find(|candidate| candidate.id == request.candidate_id)
+        .ok_or_else(|| "没有找到要修改的候选知识点".to_owned())?;
+    let canonical_name = request.canonical_name.trim();
+    let definition = request.definition.trim();
+    let quote = request.quote.trim();
+    if canonical_name.is_empty() || definition.is_empty() || quote.is_empty() {
+        return Err("名称、定义和原文依据均不能为空".to_owned());
+    }
+    let kp_type = KpType::parse(&request.kp_type)
+        .map_err(|_| "知识点类型不合法".to_owned())?
+        .as_str()
+        .to_owned();
+    if !(1..=5).contains(&request.difficulty) {
+        return Err("知识点难度必须在 1–5 之间".to_owned());
+    }
+    let ocr_needs_review = preview
+        .ocr_blocks
+        .iter()
+        .any(|block| block.needs_review && !block.manually_verified);
+    let assessment = extraction_quality::assess(
+        canonical_name,
+        definition,
+        quote,
+        &preview.content,
+        &preview.title,
+        ocr_needs_review,
+    );
+    candidate.canonical_name = truncate_chars(canonical_name, 200).to_owned();
+    candidate.definition = truncate_chars(definition, 4_000).to_owned();
+    candidate.quote = truncate_chars(quote, 2_000).to_owned();
+    candidate.kp_type = kp_type;
+    candidate.difficulty = request.difficulty;
+    candidate.aliases = request
+        .aliases
+        .into_iter()
+        .map(|value| truncate_chars(value.trim(), 120).to_owned())
+        .filter(|value| !value.is_empty())
+        .take(20)
+        .collect();
+    let origin = candidate.origin.clone();
+    candidate.signals.retain(|signal| {
+        !matches!(
+            signal.as_str(),
+            "WorkBuddy" | "OpenAICompatible" | "manual-edit"
+        )
+    });
+    candidate.signals.push(origin);
+    candidate.signals.push("manual-edit".to_owned());
+    candidate.signals.extend(
+        request
+            .tags
+            .into_iter()
+            .map(|value| truncate_chars(value.trim(), 40).to_owned())
+            .filter(|value| !value.is_empty())
+            .take(20),
+    );
+    candidate.signals.sort();
+    candidate.signals.dedup();
+    candidate.quality = assessment.level.to_owned();
+    candidate.quality_score = assessment.score;
+    candidate.validation_issues = assessment.issues;
+    candidate.evidence_page = evidence_page_for_quote(&preview.ocr_blocks, quote);
+    push_decision(
+        &mut data,
+        "edit_candidate",
+        "candidate",
+        &request.candidate_id,
+        "用户在确认前修改候选知识点",
+        None,
+    );
+    state.save(&data)?;
+    Ok(snapshot(&data, None))
+}
+
+#[tauri::command]
+pub fn verify_ocr_page(
+    state: State<'_, AppState>,
+    request: VerifyOcrPageRequest,
+) -> Result<AppSnapshot, String> {
+    let mut data = state.lock()?;
+    let preview = data
+        .previews
+        .iter_mut()
+        .find(|preview| preview.id == request.preview_id)
+        .ok_or_else(|| "没有找到要校对的 OCR 资料".to_owned())?;
+    let page = preview
+        .ocr_pages
+        .iter_mut()
+        .find(|page| page.page_number == request.page_number)
+        .ok_or_else(|| "没有找到该 OCR 页面".to_owned())?;
+    page.status = if request.verified {
+        "completed".to_owned()
+    } else {
+        "reviewing".to_owned()
+    };
+    for block in preview
+        .ocr_blocks
+        .iter_mut()
+        .filter(|block| block.page_number == request.page_number)
+    {
+        block.manually_verified = request.verified;
+        block.needs_review = !request.verified;
+    }
+    let run_id = preview.ocr_run_id.clone();
+    let completed = preview
+        .ocr_pages
+        .iter()
+        .all(|page| page.status == "completed");
+    reassess_preview_candidates(preview);
+    update_ocr_run_status(&mut data, &run_id, completed);
+    state.save(&data)?;
+    Ok(snapshot(&data, None))
+}
+
+#[tauri::command]
+pub async fn retry_preview_ocr(
+    state: State<'_, AppState>,
+    request: RetryOcrRequest,
+) -> Result<AppSnapshot, String> {
+    let (source_path, file_name, source_kind) = {
+        let data = state.lock()?;
+        let preview = data
+            .previews
+            .iter()
+            .find(|preview| preview.id == request.preview_id)
+            .ok_or_else(|| "没有找到要重新识别的 OCR 资料".to_owned())?;
+        if preview.source_asset_path.is_empty() {
+            return Err("该资料没有保存 OCR 原始文件，无法重新识别".to_owned());
+        }
+        (
+            PathBuf::from(&preview.source_asset_path),
+            preview.file_name.clone(),
+            preview.source_platform.clone(),
+        )
+    };
+    let bytes =
+        fs::read(&source_path).map_err(|error| format!("无法读取 OCR 原始文件：{error}"))?;
+    let asset_dir = state.ocr_asset_dir.clone();
+    let refreshed = tauri::async_runtime::spawn_blocking(move || {
+        let parse_request = ParseFileRequest {
+            name: file_name,
+            bytes: bytes.clone(),
+            content_type: None,
+            source_kind: Some(source_kind),
+        };
+        if ocr::is_pdf_bytes(&bytes) {
+            let document = ocr::extract_pdf(&bytes, &parse_request.name, &asset_dir)?;
+            preview_from_ocr(&parse_request, document, "PDF")
+        } else {
+            let document = ocr::extract_image(&bytes, &parse_request.name, &asset_dir)?;
+            preview_from_ocr(&parse_request, document, "图片")
+        }
+    })
+    .await
+    .map_err(|error| format!("OCR 重新识别任务异常结束：{error}"))??;
+    let mut data = state.lock()?;
+    let index = data
+        .previews
+        .iter()
+        .position(|preview| preview.id == request.preview_id)
+        .ok_or_else(|| "OCR 任务对应的资料已经不存在".to_owned())?;
+    let old_preview = data.previews[index].clone();
+    let mut replacement = refreshed;
+    replacement.id = old_preview.id.clone();
+    push_ocr_run(&mut data, &replacement);
+    data.previews[index] = replacement;
+    state.save(&data)?;
+    cleanup_ocr_assets(&state.ocr_asset_dir, &old_preview);
+    Ok(snapshot(&data, None))
+}
+
+#[tauri::command]
+pub fn update_ocr_block(
+    state: State<'_, AppState>,
+    request: UpdateOcrBlockRequest,
+) -> Result<AppSnapshot, String> {
+    let mut data = state.lock()?;
+    let preview = data
+        .previews
+        .iter_mut()
+        .find(|preview| preview.id == request.preview_id)
+        .ok_or_else(|| "没有找到要校对的 OCR 资料".to_owned())?;
+    let block = preview
+        .ocr_blocks
+        .iter_mut()
+        .find(|block| block.id == request.block_id)
+        .ok_or_else(|| "没有找到要校对的 OCR 文本块".to_owned())?;
+    let text = request.text.trim();
+    if text.is_empty() {
+        return Err("OCR 文本不能为空；无法辨认时请使用“标记整页已校对”以外的处理方式".to_owned());
+    }
+    block.text = truncate_chars(text, 8_000).to_owned();
+    block.manually_verified = request.verified;
+    block.needs_review = !request.verified;
+    let page_number = block.page_number;
+    let page_complete = preview
+        .ocr_blocks
+        .iter()
+        .filter(|item| item.page_number == page_number)
+        .all(|item| item.manually_verified || !item.needs_review);
+    if let Some(page) = preview
+        .ocr_pages
+        .iter_mut()
+        .find(|page| page.page_number == page_number)
+    {
+        page.status = if page_complete {
+            "completed".to_owned()
+        } else {
+            "reviewing".to_owned()
+        };
+    }
+    preview.content = preview
+        .ocr_blocks
+        .iter()
+        .map(|block| block.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    reassess_preview_candidates(preview);
+    let run_id = preview.ocr_run_id.clone();
+    let completed = preview
+        .ocr_pages
+        .iter()
+        .all(|page| page.status == "completed");
+    update_ocr_run_status(&mut data, &run_id, completed);
+    state.save(&data)?;
+    Ok(snapshot(&data, None))
+}
+
+fn reassess_preview_candidates(preview: &mut PreviewRecord) {
+    let content = if preview.content.trim().is_empty() {
+        preview.blocks.join("\n")
+    } else {
+        preview.content.clone()
+    };
+    let ocr_needs_review = preview
+        .ocr_blocks
+        .iter()
+        .any(|block| block.needs_review && !block.manually_verified);
+    for candidate in &mut preview.candidates {
+        let quality = extraction_quality::assess(
+            &candidate.canonical_name,
+            &candidate.definition,
+            &candidate.quote,
+            &content,
+            &preview.title,
+            ocr_needs_review,
+        );
+        candidate.quality = quality.level.to_owned();
+        candidate.quality_score = quality.score;
+        candidate.validation_issues = quality.issues;
+    }
 }
 
 #[tauri::command]
@@ -589,19 +1228,29 @@ pub fn commit_all_previews(
     let entries = data
         .previews
         .iter()
-        .map(|preview| {
-            (
-                preview.id.clone(),
-                preview
-                    .candidates
-                    .iter()
-                    .map(|candidate| candidate.id.clone())
-                    .collect::<Vec<_>>(),
-            )
+        .filter_map(|preview| {
+            let candidate_ids = preview
+                .candidates
+                .iter()
+                .filter(|candidate| extraction_quality::is_ready(&candidate.quality))
+                .map(|candidate| candidate.id.clone())
+                .collect::<Vec<_>>();
+            (!candidate_ids.is_empty()).then(|| (preview.id.clone(), candidate_ids))
         })
         .collect::<Vec<_>>();
+    if entries.is_empty() {
+        return Err(
+            "收件箱中的候选都是未校验草稿。请先核对并手动选择，或配置模型重新提取。".to_owned(),
+        );
+    }
+    let remaining = data.previews.len().saturating_sub(entries.len());
     for (preview_id, candidate_ids) in entries {
         commit_one(&mut data, &preview_id, &request.node_id, &candidate_ids)?;
+    }
+    if remaining > 0 {
+        data.operations.push(format!(
+            "批量整理跳过 {remaining} 篇仅含待修正或低质量候选的资料；内容仍保留在收件箱"
+        ));
     }
     state.save(&data)?;
     Ok(snapshot(&data, Some(request.node_id)))
@@ -639,7 +1288,7 @@ pub fn rate_review(
     let review = &mut data.reviews[index];
     review.reviews = update.memory.reps;
     review.due = false;
-    review.last_rating = request.rating;
+    review.last_rating = request.rating.clone();
     review.interval_days = interval_days;
     review.memory = crate::model::ReviewMemoryRecord {
         stability: update.memory.stability,
@@ -657,8 +1306,83 @@ pub fn rate_review(
         .unwrap_or_else(|| "知识点".to_owned());
     data.operations
         .push(format!("复习「{title}」：{interval_days} 天后再次出现"));
+    push_decision(
+        &mut data,
+        "review_card",
+        "knowledge_point",
+        &request.kp_id,
+        &format!("复习评级 {}，下次间隔 {} 天", request.rating, interval_days),
+        None,
+    );
     state.save(&data)?;
     Ok(snapshot(&data, None))
+}
+
+#[tauri::command]
+pub fn response_style_questionnaire() -> ResponseStyleQuestionnaire {
+    questionnaire()
+}
+
+#[tauri::command]
+pub fn save_response_style(
+    state: State<'_, AppState>,
+    request: SaveResponseStyleRequest,
+) -> Result<AppSnapshot, String> {
+    let mut data = state.lock()?;
+    apply_response_style(&mut data, &request)?;
+    state.save(&data)?;
+    Ok(snapshot(&data, None))
+}
+
+#[tauri::command]
+pub fn storage_status(state: State<'_, AppState>) -> Result<StorageStatus, String> {
+    state
+        .storage
+        .lock()
+        .map_err(|_| "本地存储状态暂时不可用。".to_owned())
+        .map(|mut storage| storage.status())
+}
+
+#[tauri::command]
+pub fn restore_storage_backup(state: State<'_, AppState>) -> Result<AppSnapshot, String> {
+    restore_latest_payload(&state, "已从最近一次有效备份恢复本地知识库。")
+}
+
+#[tauri::command]
+pub fn undo_last_change(state: State<'_, AppState>) -> Result<AppSnapshot, String> {
+    restore_latest_payload(
+        &state,
+        "已撤销至上一次本地修订。若继续撤销，将按备份顺序回到更早版本。",
+    )
+}
+
+fn restore_latest_payload(state: &AppState, message: &str) -> Result<AppSnapshot, String> {
+    let payload = state
+        .storage
+        .lock()
+        .map_err(|_| "本地存储状态暂时不可用。".to_owned())?
+        .recover_latest_backup()?;
+    let mut data: StoreData =
+        serde_json::from_slice(&payload).map_err(|error| format!("备份内容无法读取：{error}"))?;
+    if !(2..=CURRENT_DATA_VERSION).contains(&data.version) {
+        return Err(format!("备份数据版本 {} 不受支持", data.version));
+    }
+    data.version = CURRENT_DATA_VERSION;
+    migrate_store_data(&mut data);
+    state
+        .storage
+        .lock()
+        .map_err(|_| "本地存储状态暂时不可用。".to_owned())?
+        .save(&data)?;
+    {
+        let mut current = state.lock()?;
+        *current = data;
+    }
+    let data = state.lock()?;
+    let mut view = snapshot(&data, None);
+    view.service.model_connected = api_key().ok().flatten().is_some();
+    view.service.message = message.to_owned();
+    Ok(view)
 }
 
 fn unix_ms() -> u64 {
@@ -675,8 +1399,15 @@ pub async fn run_agent(
 ) -> Result<AgentRunResponse, String> {
     let mode_label = request.mode.trim().to_ascii_lowercase();
     let inbox_write = is_inbox_write_intent(&request.goal);
+    if is_gap_analysis_intent(&request.goal) {
+        let mut data = state.lock()?;
+        let response = run_gap_agent(&data, &request.selected_node_id);
+        record_agent_run(&mut data, &request.goal, &response);
+        state.save(&data)?;
+        return Ok(response);
+    }
     if mode_label == "local" || inbox_write {
-        let data = state.lock()?;
+        let mut data = state.lock()?;
         let mut response = run_local_agent(&request.goal, &data, &request.selected_node_id)?;
         if inbox_write && mode_label != "local" {
             response.warnings.push(
@@ -684,6 +1415,8 @@ pub async fn run_agent(
                     .to_owned(),
             );
         }
+        record_agent_run(&mut data, &request.goal, &response);
+        state.save(&data)?;
         return Ok(response);
     }
     let (data_snapshot, config) = {
@@ -691,6 +1424,8 @@ pub async fn run_agent(
         (data.clone(), data.llm.clone())
     };
     let mode = AgentMode::parse(&mode_label);
+    let use_tool_runtime = matches!(mode, AgentMode::Single)
+        || matches!(mode, AgentMode::Auto) && !should_decompose(&request.goal);
     let workbuddy_connected = workbuddy::broker_session()?.is_some();
     let mut response = if workbuddy_connected {
         let model = data_snapshot.workbuddy.model.trim().to_owned();
@@ -699,63 +1434,204 @@ pub async fn run_agent(
         }
         let broker_url = state.workbuddy_broker_url()?;
         state.ensure_workbuddy_broker(&broker_url).await?;
-        let backend = LlmBackend::WorkBuddy {
-            broker_url: &broker_url,
-            model: &model,
-        };
-        run_smart_agent(
-            &request.goal,
-            &request.selected_node_id,
-            mode,
-            &data_snapshot,
-            &backend,
-        )
-        .await?
+        if use_tool_runtime {
+            let goal = request.goal.clone();
+            let node_id = request.selected_node_id.clone();
+            let data = data_snapshot.clone();
+            let backend = OwnedLlmBackend::WorkBuddy { broker_url, model };
+            let mode = if matches!(mode, AgentMode::Single) {
+                "single-tool"
+            } else {
+                "auto-tool"
+            };
+            tauri::async_runtime::spawn_blocking(move || {
+                run_tool_agent(&goal, &node_id, mode, &data, backend)
+            })
+            .await
+            .map_err(|error| format!("Agent 工具循环异常结束：{error}"))??
+        } else {
+            let backend = LlmBackend::WorkBuddy {
+                broker_url: &broker_url,
+                model: &model,
+            };
+            run_smart_agent(
+                &request.goal,
+                &request.selected_node_id,
+                mode,
+                &data_snapshot,
+                &backend,
+            )
+            .await?
+        }
     } else {
         let key = api_key()?;
         let Some(key) = key else {
-            let data = state.lock()?;
+            let mut data = state.lock()?;
             let mut local = run_local_agent(&request.goal, &data, &request.selected_node_id)?;
             local
                 .warnings
                 .push("尚未连接 WorkBuddy 且未配置兼容模型，本次使用本地 Agent。".to_owned());
             local.mode = "local".to_owned();
+            record_agent_run(&mut data, &request.goal, &local);
+            state.save(&data)?;
             return Ok(local);
         };
-        let backend = LlmBackend::OpenAi {
-            config: &config,
-            key: &key,
+        let mut response = if use_tool_runtime {
+            let goal = request.goal.clone();
+            let node_id = request.selected_node_id.clone();
+            let data = data_snapshot.clone();
+            let backend = OwnedLlmBackend::OpenAi {
+                config: config.clone(),
+                key,
+            };
+            let mode = if matches!(mode, AgentMode::Single) {
+                "single-tool"
+            } else {
+                "auto-tool"
+            };
+            tauri::async_runtime::spawn_blocking(move || {
+                run_tool_agent(&goal, &node_id, mode, &data, backend)
+            })
+            .await
+            .map_err(|error| format!("Agent 工具循环异常结束：{error}"))??
+        } else {
+            let backend = LlmBackend::OpenAi {
+                config: &config,
+                key: &key,
+            };
+            run_smart_agent(
+                &request.goal,
+                &request.selected_node_id,
+                mode,
+                &data_snapshot,
+                &backend,
+            )
+            .await?
         };
-        let mut response = run_smart_agent(
-            &request.goal,
-            &request.selected_node_id,
-            mode,
-            &data_snapshot,
-            &backend,
-        )
-        .await?;
         response
             .warnings
             .push("WorkBuddy 未连接，当前使用兼容 API 模型通道。".to_owned());
         response
     };
     let mut data = state.lock()?;
+    record_agent_run(&mut data, &request.goal, &response);
+    state.save(&data)?;
+    response.mode = response.mode.trim().to_owned();
+    Ok(response)
+}
+
+fn record_agent_run(data: &mut StoreData, goal: &str, response: &AgentRunResponse) {
     data.agent_runs.push(AgentRunRecord {
         id: response.run_id.clone(),
-        goal: request.goal.clone(),
+        goal: goal.to_owned(),
         mode: response.mode.clone(),
         summary: response.summary.clone(),
         created_at: "刚刚".to_owned(),
+        created_at_ms: unix_ms(),
+        steps: response
+            .steps
+            .iter()
+            .map(|step| AgentRunStepRecord {
+                seq: step.seq,
+                tool: step.tool.clone(),
+                tool_label: step.tool_label.clone(),
+                intent: step.intent.clone(),
+                status: step.status.clone(),
+                detail: step.detail.clone(),
+            })
+            .collect(),
     });
     if data.agent_runs.len() > 50 {
         let excess = data.agent_runs.len() - 50;
         data.agent_runs.drain(0..excess);
     }
+    push_decision(
+        data,
+        "agent_run",
+        "agent_run",
+        &response.run_id,
+        &format!("Agent 完成「{}」：{}", goal, response.mode),
+        Some(&response.run_id),
+    );
     data.operations
-        .push(format!("Agent 完成「{}」：{}", request.goal, response.mode));
-    state.save(&data)?;
-    response.mode = response.mode.trim().to_owned();
-    Ok(response)
+        .push(format!("Agent 完成「{}」：{}", goal, response.mode));
+}
+
+#[tauri::command]
+pub fn search_knowledge(
+    state: State<'_, AppState>,
+    query: String,
+) -> Result<SearchKnowledgeResponse, String> {
+    let data = state.lock()?;
+    search_knowledge_in_data(&data, &query)
+}
+
+fn search_knowledge_in_data(
+    data: &StoreData,
+    query: &str,
+) -> Result<SearchKnowledgeResponse, String> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Err("搜索内容不能为空".to_owned());
+    }
+    let query = truncate_chars(query, 200);
+    let documents = data
+        .knowledge_points
+        .iter()
+        .map(|kp| {
+            let mut terms = Vec::new();
+            terms.push(kp.canonical_name.clone());
+            terms.extend(kp.aliases.iter().cloned());
+            terms.extend(kp.tags.iter().cloned());
+            (
+                kp.id.clone(),
+                format!(
+                    "{} {} {} {}",
+                    kp.canonical_name,
+                    kp.definition,
+                    kp.aliases.join(" "),
+                    kp.tags.join(" ")
+                ),
+                terms,
+            )
+        })
+        .collect::<Vec<_>>();
+    let term_refs = documents
+        .iter()
+        .map(|(_, _, terms)| terms.iter().map(String::as_str).collect::<Vec<_>>())
+        .collect::<Vec<_>>();
+    let index_docs = documents
+        .iter()
+        .zip(term_refs.iter())
+        .map(|((id, text, _), terms)| IndexDoc::new(id, text, terms))
+        .collect::<Vec<_>>();
+    let index = Index::build_with(&index_docs, &BuildOptions::default())
+        .map_err(|error| format!("知识索引构建失败（{}）", error.code.as_str()))?;
+    let result = index
+        .query(&Query::new(query, 20))
+        .map_err(|error| format!("知识检索失败（{}）", error.code.as_str()))?;
+    Ok(SearchKnowledgeResponse {
+        hits: result
+            .hits
+            .into_iter()
+            .map(|hit| SearchKnowledgeHit {
+                kp_id: hit.doc_id,
+                score: hit.score,
+                matched_terms: hit.matched_terms,
+                canonical_match: hit.fields.canonical,
+                alias_match: hit.fields.alias,
+                tag_match: hit.fields.tag,
+                text_match: hit.fields.text,
+            })
+            .collect(),
+        docs_indexed: index.len(),
+        terms_indexed: index.terms_indexed(),
+        warnings: result
+            .warnings
+            .into_iter()
+            .map(|warning| warning.code.as_str().to_owned())
+            .collect(),
+    })
 }
 
 fn is_inbox_write_intent(goal: &str) -> bool {
@@ -767,6 +1643,101 @@ fn is_inbox_write_intent(goal: &str) -> bool {
         && ["整理", "挂载", "入库", "合并", "分类"]
             .iter()
             .any(|action| compact.contains(action))
+}
+
+fn is_gap_analysis_intent(goal: &str) -> bool {
+    let compact = goal
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect::<String>();
+    compact.contains("缺口")
+        && ["找", "扫描", "分析", "缺失", "哪里", "前置"]
+            .iter()
+            .any(|action| compact.contains(action))
+}
+
+fn run_gap_agent(data: &StoreData, selected_node_id: &str) -> AgentRunResponse {
+    let report = build_gap_report(data);
+    let selected = data
+        .nodes
+        .iter()
+        .find(|node| node.id == selected_node_id)
+        .or_else(|| data.nodes.first());
+    let selected_title = selected
+        .map(|node| node.title.as_str())
+        .unwrap_or("我的知识");
+    let selected_id = selected
+        .map(|node| node.id.as_str())
+        .unwrap_or("root-personal");
+    let findings = if report.findings.is_empty() {
+        format!(
+            "扫描 {selected_title} 及整棵树共 {} 个节点，叶子覆盖率 {}%。本轮没有发现显式缺口、无内容叶子或悬空前置。",
+            report.scanned_nodes, report.coverage_percent
+        )
+    } else {
+        report
+            .findings
+            .iter()
+            .take(6)
+            .map(|finding| {
+                format!(
+                    "{}：{}（{}）",
+                    finding.title, finding.reason, finding.severity
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    AgentRunResponse {
+        run_id: new_id("run"),
+        state: "done".to_owned(),
+        termination: "GoalReached".to_owned(),
+        summary: findings,
+        plan: vec![
+            AgentPlanView {
+                seq: 1,
+                intent: format!("定位知识树分支「{selected_title}」"),
+                tool: "tree_query".to_owned(),
+                role: "缺口分析器".to_owned(),
+            },
+            AgentPlanView {
+                seq: 2,
+                intent: "执行确定性知识缺口扫描".to_owned(),
+                tool: "scan_gaps".to_owned(),
+                role: "缺口分析器".to_owned(),
+            },
+        ],
+        steps: vec![
+            AgentStepView {
+                seq: 1,
+                tool: "tree_query".to_owned(),
+                tool_label: "查询知识树".to_owned(),
+                intent: "定位扫描范围".to_owned(),
+                status: "ok".to_owned(),
+                detail: format!(
+                    "当前节点：{selected_title}（{selected_id}），共 {} 个树节点。",
+                    data.nodes.len()
+                ),
+            },
+            AgentStepView {
+                seq: 2,
+                tool: "scan_gaps".to_owned(),
+                tool_label: "扫描知识缺口".to_owned(),
+                intent: "检查缺内容叶子、显式缺口和相关来源".to_owned(),
+                status: "ok".to_owned(),
+                detail: format!(
+                    "扫描 {} 个节点，叶子覆盖率 {}%，发现 {} 个缺口。",
+                    report.scanned_nodes,
+                    report.coverage_percent,
+                    report.findings.len()
+                ),
+            },
+        ],
+        can_apply: false,
+        apply_label: String::new(),
+        mode: "local-gap-tool".to_owned(),
+        warnings: vec!["缺口表示知识库结构覆盖不足，不等同于用户已经掌握的判断。".to_owned()],
+    }
 }
 
 #[tauri::command]
@@ -844,9 +1815,201 @@ pub async fn llm_test_connection(
 }
 
 #[tauri::command]
-pub fn workbuddy_status(state: State<'_, AppState>) -> Result<WorkBuddyStatus, String> {
-    let data = state.lock()?;
-    Ok(workbuddy::public_status(&data.workbuddy))
+pub async fn workbuddy_status(state: State<'_, AppState>) -> Result<WorkBuddyStatus, String> {
+    let (config, mut status) = {
+        let data = state.lock()?;
+        let status = workbuddy::public_status(&data.workbuddy);
+        (data.workbuddy.clone(), status)
+    };
+    if !status.connected {
+        return Ok(status);
+    }
+    let broker_url = state.workbuddy_broker_url()?;
+    if let Err(error) = state.ensure_workbuddy_broker(&broker_url).await {
+        status.connected = workbuddy::broker_session()?.is_some();
+        status.message = format!("WorkBuddy 登录凭据已安全保留，后台服务恢复后会自动重连：{error}");
+        return Ok(status);
+    }
+    match workbuddy::profile(&broker_url).await {
+        Ok(_) => {
+            status.connected = true;
+            status.model = config.model;
+            status.message = "WorkBuddy 账号已连接，登录状态已从本机安全恢复。".to_owned();
+        }
+        Err(error) => {
+            status.connected = workbuddy::broker_session()?.is_some();
+            status.message = if !status.connected {
+                "WorkBuddy 登录已失效，请重新连接账号。".to_owned()
+            } else {
+                format!("WorkBuddy 登录凭据已保留，当前网络或账号服务暂时不可用：{error}")
+            };
+        }
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn model_health(state: State<'_, AppState>) -> Result<ModelHealth, String> {
+    Ok(compute_model_health(state).await)
+}
+
+async fn compute_model_health(state: State<'_, AppState>) -> ModelHealth {
+    let (config, llm) = state
+        .lock()
+        .ok()
+        .map(|data| (data.workbuddy.clone(), data.llm.clone()))
+        .unzip();
+    let session = workbuddy::broker_session();
+    let compat_key = api_key().ok().flatten();
+    let checked = unix_ms();
+    if matches!(session, Ok(Some(_))) {
+        let broker_url = match state.workbuddy_broker_url() {
+            Ok(value) => value,
+            Err(error) => {
+                return ModelHealth {
+                    status: "invalid".to_owned(),
+                    provider: Some("workbuddy".to_owned()),
+                    model: config.as_ref().map(|value| value.model.clone()),
+                    broker_version: None,
+                    required_broker_version: Some("3".to_owned()),
+                    health_check: false,
+                    session_valid: false,
+                    model_catalog_available: false,
+                    last_checked_at: checked,
+                    error_code: Some("broker.url_invalid".to_owned()),
+                    error_message: Some(error),
+                    suggested_action: Some("configure".to_owned()),
+                };
+            }
+        };
+        if let Err(error) = state.ensure_workbuddy_broker(&broker_url).await {
+            return ModelHealth {
+                status: "invalid".to_owned(),
+                provider: Some("workbuddy".to_owned()),
+                model: config.as_ref().map(|value| value.model.clone()),
+                broker_version: None,
+                required_broker_version: Some("3".to_owned()),
+                health_check: false,
+                session_valid: true,
+                model_catalog_available: false,
+                last_checked_at: checked,
+                error_code: Some("broker.version_incompatible".to_owned()),
+                error_message: Some(error),
+                suggested_action: Some("update_broker".to_owned()),
+            };
+        }
+        let broker_version = workbuddy::probe_broker(&broker_url)
+            .await
+            .ok()
+            .map(|health| health.api_version.to_string());
+        let model = config
+            .as_ref()
+            .map(|value| value.model.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        match workbuddy::models(&broker_url).await {
+            Ok(models) => {
+                let catalog_matches = model
+                    .as_ref()
+                    .is_some_and(|selected| models.iter().any(|item| &item.id == selected));
+                if catalog_matches {
+                    ModelHealth {
+                        status: "ready".to_owned(),
+                        provider: Some("workbuddy".to_owned()),
+                        model,
+                        broker_version,
+                        required_broker_version: Some("3".to_owned()),
+                        health_check: true,
+                        session_valid: true,
+                        model_catalog_available: true,
+                        last_checked_at: checked,
+                        error_code: None,
+                        error_message: None,
+                        suggested_action: None,
+                    }
+                } else {
+                    ModelHealth {
+                        status: "authenticated_unavailable".to_owned(),
+                        provider: Some("workbuddy".to_owned()),
+                        model,
+                        broker_version,
+                        required_broker_version: Some("3".to_owned()),
+                        health_check: true,
+                        session_valid: true,
+                        model_catalog_available: true,
+                        last_checked_at: checked,
+                        error_code: Some("model.not_selected".to_owned()),
+                        error_message: Some("WorkBuddy 已登录，但尚未选择可用模型".to_owned()),
+                        suggested_action: Some("configure".to_owned()),
+                    }
+                }
+            }
+            Err(error) => {
+                let login_invalid = error.contains("登录已失效") || error.contains("尚未连接");
+                ModelHealth {
+                    status: if login_invalid {
+                        "invalid"
+                    } else {
+                        "authenticated_unavailable"
+                    }
+                    .to_owned(),
+                    provider: Some("workbuddy".to_owned()),
+                    model,
+                    broker_version,
+                    required_broker_version: Some("3".to_owned()),
+                    health_check: true,
+                    session_valid: !login_invalid,
+                    model_catalog_available: false,
+                    last_checked_at: checked,
+                    error_code: Some(
+                        if login_invalid {
+                            "model.session.invalid"
+                        } else {
+                            "model.catalog.unavailable"
+                        }
+                        .to_owned(),
+                    ),
+                    error_message: Some(error),
+                    suggested_action: Some(
+                        if login_invalid { "login" } else { "retry" }.to_owned(),
+                    ),
+                }
+            }
+        }
+    } else if compat_key.is_some()
+        && llm
+            .as_ref()
+            .is_some_and(|value| !value.model.trim().is_empty())
+    {
+        ModelHealth {
+            status: "ready".to_owned(),
+            provider: Some("compatible-api".to_owned()),
+            model: llm.map(|value| value.model),
+            broker_version: None,
+            required_broker_version: None,
+            health_check: true,
+            session_valid: true,
+            model_catalog_available: true,
+            last_checked_at: checked,
+            error_code: None,
+            error_message: None,
+            suggested_action: None,
+        }
+    } else {
+        ModelHealth {
+            status: "unconfigured".to_owned(),
+            provider: None,
+            model: None,
+            broker_version: None,
+            required_broker_version: Some("3".to_owned()),
+            health_check: false,
+            session_valid: false,
+            model_catalog_available: false,
+            last_checked_at: checked,
+            error_code: None,
+            error_message: None,
+            suggested_action: Some("configure".to_owned()),
+        }
+    }
 }
 
 #[tauri::command]
@@ -962,6 +2125,10 @@ pub async fn workbuddy_logout(state: State<'_, AppState>) -> Result<WorkBuddySta
     if let Some(active) = active {
         let _ = workbuddy::cancel_qr_login(&active).await;
     }
+    if let Ok(broker_url) = state.workbuddy_broker_url() {
+        let _ = state.ensure_workbuddy_broker(&broker_url).await;
+        let _ = workbuddy::logout(&broker_url).await;
+    }
     workbuddy::clear_broker_session()?;
     let data = state.lock()?;
     Ok(workbuddy::public_status(&data.workbuddy))
@@ -1011,7 +2178,7 @@ pub async fn workbuddy_analyze_material(
     state: State<'_, AppState>,
     request: WorkBuddyAnalyzeRequest,
 ) -> Result<serde_json::Value, String> {
-    let (title, content, model) = {
+    let (title, content, model, response_style) = {
         let data = state.lock()?;
         if let Some(preview) = data
             .previews
@@ -1023,7 +2190,12 @@ pub async fn workbuddy_analyze_material(
             } else {
                 preview.content.clone()
             };
-            (preview.title.clone(), content, data.workbuddy.model.clone())
+            (
+                preview.title.clone(),
+                content,
+                data.workbuddy.model.clone(),
+                data.response_style.clone(),
+            )
         } else if let Some(source) = data
             .sources
             .iter()
@@ -1033,6 +2205,7 @@ pub async fn workbuddy_analyze_material(
                 source.title.clone(),
                 source.content.clone(),
                 data.workbuddy.model.clone(),
+                data.response_style.clone(),
             )
         } else {
             return Err("没有找到要分析的资料".to_owned());
@@ -1045,15 +2218,27 @@ pub async fn workbuddy_analyze_material(
         return Err("资料没有可分析的正文".to_owned());
     }
     let content = truncate_chars(&content, 120_000);
-    let instruction = request
+    let requested_instruction = request
         .instruction
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(|value| truncate_chars(value, 4_000));
+    let instruction = format!(
+        "{}\n{}",
+        requested_instruction.unwrap_or("请分析这份资料，给出有依据的结论、关键风险和下一步建议。"),
+        agent_instruction(&response_style)
+    );
     let broker_url = state.workbuddy_broker_url()?;
     state.ensure_workbuddy_broker(&broker_url).await?;
-    workbuddy::analyze_material(&broker_url, model.trim(), &title, content, instruction).await
+    workbuddy::analyze_material(
+        &broker_url,
+        model.trim(),
+        &title,
+        content,
+        Some(instruction.as_str()),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1061,7 +2246,7 @@ pub async fn workbuddy_extract_knowledge(
     state: State<'_, AppState>,
     request: WorkBuddyExtractRequest,
 ) -> Result<WorkBuddyExtractionResult, String> {
-    let (title, content, existing_names, excerpt, model) = {
+    let (title, content, existing_names, workbuddy_model, llm_config, ocr_blocks) = {
         let data = state.lock()?;
         let preview = data
             .previews
@@ -1081,34 +2266,62 @@ pub async fn workbuddy_extract_knowledge(
                 .iter()
                 .map(|candidate| candidate.canonical_name.to_lowercase())
                 .collect::<HashSet<_>>(),
-            preview.excerpt.clone(),
             data.workbuddy.model.clone(),
+            data.llm.clone(),
+            preview.ocr_blocks.clone(),
         )
     };
-    if model.trim().is_empty() {
-        return Err("请先在 WorkBuddy 设置中选择系统全局模型".to_owned());
-    }
     if content.trim().is_empty() {
         return Err("资料没有可识别的正文".to_owned());
     }
-    let broker_url = state.workbuddy_broker_url()?;
-    state.ensure_workbuddy_broker(&broker_url).await?;
-    let response = workbuddy::extract_knowledge(
-        &broker_url,
-        model.trim(),
-        &title,
-        truncate_chars(&content, 120_000),
-    )
-    .await?;
-    let text = response
-        .get("text")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "WorkBuddy 未返回知识点识别结果".to_owned())?;
-    let json = extract_json_object(text)?;
+    let workbuddy_connected = workbuddy::broker_session()?.is_some();
+    let (text, origin, model_label) = if workbuddy_connected && !workbuddy_model.trim().is_empty() {
+        let broker_url = state.workbuddy_broker_url()?;
+        state.ensure_workbuddy_broker(&broker_url).await?;
+        let response = workbuddy::extract_knowledge(
+            &broker_url,
+            workbuddy_model.trim(),
+            &title,
+            truncate_chars(&content, 120_000),
+        )
+        .await?;
+        (
+            response
+                .get("text")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "WorkBuddy 未返回知识点识别结果".to_owned())?
+                .to_owned(),
+            "workbuddy",
+            workbuddy_model,
+        )
+    } else {
+        let key =
+            api_key()?.ok_or_else(|| "请先连接 WorkBuddy 或配置 OpenAI 兼容模型".to_owned())?;
+        let prompt = knowledge_extraction_prompt(&title, &content, &existing_names);
+        let text = complete(
+            &llm_config,
+            &key,
+            vec![
+                ChatMessage::system(
+                    "你是知识点提取器。只输出合法 JSON，不要 Markdown，不要解释。\
+                     每个知识点必须给出可在原文中逐字找到的 quote；无法给出原文依据的内容不得输出。",
+                ),
+                ChatMessage::user(prompt),
+            ],
+            true,
+            4_000,
+        )
+        .await?;
+        (text, "openai", llm_config.model.clone())
+    };
+    let json = extract_json_object(&text)?;
     let payload: WorkBuddyKnowledgePayload = serde_json::from_value(json)
         .map_err(|error| format!("WorkBuddy 知识点结果格式无效：{error}"))?;
     let mut seen = existing_names;
     let mut candidates = Vec::new();
+    let ocr_needs_review = ocr_blocks
+        .iter()
+        .any(|block| block.needs_review && !block.manually_verified);
     for point in payload.knowledge_points.into_iter().take(15) {
         let canonical_name = point.canonical_name.trim();
         let definition = point.definition.trim();
@@ -1119,30 +2332,40 @@ pub async fn workbuddy_extract_knowledge(
         if !seen.insert(canonical_name.to_lowercase()) {
             continue;
         }
+        let quote = point.quote.trim();
+        if quote.is_empty() || !evidence_contains(&content, quote) {
+            continue;
+        }
+        let definition = truncate_chars(definition, 4_000).to_owned();
+        let quality = extraction_quality::assess(
+            canonical_name,
+            &definition,
+            quote,
+            &content,
+            &title,
+            ocr_needs_review,
+        );
+        let evidence_page = evidence_page_for_quote(&ocr_blocks, quote);
         let mut signals = point
             .tags
             .into_iter()
             .map(|tag| truncate_chars(tag.trim(), 40).to_owned())
             .filter(|tag| !tag.is_empty())
             .collect::<Vec<_>>();
-        signals.push("WorkBuddy".to_owned());
+        signals.push(if origin == "workbuddy" {
+            "WorkBuddy".to_owned()
+        } else {
+            "OpenAICompatible".to_owned()
+        });
         signals.sort();
         signals.dedup();
         candidates.push(CandidateRecord {
             id: new_id("cand"),
             canonical_name: canonical_name.to_owned(),
-            definition: truncate_chars(definition, 4_000).to_owned(),
+            definition,
             kp_type: normalize_kp_type(&point.kp_type),
             difficulty: point.difficulty.clamp(1, 5),
-            quote: truncate_chars(
-                if point.quote.trim().is_empty() {
-                    &excerpt
-                } else {
-                    point.quote.trim()
-                },
-                2_000,
-            )
-            .to_owned(),
+            quote: truncate_chars(quote, 2_000).to_owned(),
             aliases: point
                 .aliases
                 .into_iter()
@@ -1151,6 +2374,13 @@ pub async fn workbuddy_extract_knowledge(
                 .take(10)
                 .collect(),
             signals,
+            origin: origin.to_owned(),
+            quality: quality.level.to_owned(),
+            confidence: normalize_model_confidence(point.confidence),
+            block_index: 0,
+            quality_score: quality.score,
+            validation_issues: quality.issues,
+            evidence_page,
         });
     }
     if candidates.is_empty() {
@@ -1177,8 +2407,14 @@ pub async fn workbuddy_extract_knowledge(
         .ok_or_else(|| "资料在识别过程中已被移除".to_owned())?;
     preview.candidates.extend(candidates);
     data.operations.push(format!(
-        "WorkBuddy 模型识别《{}》：新增 {} 个候选知识点",
-        title, added_count
+        "{} 识别《{}》：新增 {} 个候选知识点",
+        if origin == "workbuddy" {
+            "WorkBuddy 模型"
+        } else {
+            "兼容 API 模型"
+        },
+        title,
+        added_count
     ));
     state.save(&data)?;
     Ok(WorkBuddyExtractionResult {
@@ -1186,8 +2422,44 @@ pub async fn workbuddy_extract_knowledge(
         summary: truncate_chars(payload.summary.trim(), 1_000).to_owned(),
         suggested_nodes,
         added_count,
-        model: model.trim().to_owned(),
+        model: model_label,
     })
+}
+
+fn knowledge_extraction_prompt(
+    title: &str,
+    content: &str,
+    existing_names: &HashSet<String>,
+) -> String {
+    let existing = existing_names
+        .iter()
+        .take(40)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "资料标题：{title}\n\n已有知识点名称（不要重复输出）：\n{}\n\n\
+         请从资料中提取 3–15 个原子知识点，最多 15 个。输出格式：\n\
+         {{\"summary\":\"一句话摘要\",\"knowledge_points\":[{{\
+           \"canonical_name\":\"规范名称\",\
+           \"definition\":\"简洁准确的独立定义\",\
+           \"type\":\"Concept|Method|Case|Tool\",\
+           \"difficulty\":1,\
+           \"aliases\":[],\
+           \"tags\":[],\
+           \"quote\":\"原文中逐字存在的依据片段\",\
+           \"confidence\":0.9\
+         }}],\"suggested_nodes\":[{{\"name\":\"建议节点\",\"reason\":\"理由\"}}]}}\n\n\
+         规则：quote 只能复制原文，不得改写；definition 不得只是标题复述；\
+         只输出资料中明确支持的内容；不得在 definition 中加入 quote 未直接支持的因果、\
+         高低、快慢、增减、数值或时间关系。资料正文：\n{}",
+        if existing.is_empty() {
+            "无"
+        } else {
+            &existing
+        },
+        truncate_chars(content, 80_000)
+    )
 }
 
 fn extract_json_object(text: &str) -> Result<serde_json::Value, String> {
@@ -1211,6 +2483,41 @@ fn normalize_kp_type(value: &str) -> String {
         _ => "Concept",
     }
     .to_owned()
+}
+
+fn evidence_contains(source: &str, quote: &str) -> bool {
+    let quote = evidence_key(quote);
+    quote.chars().count() >= 4 && evidence_key(source).contains(&quote)
+}
+
+fn evidence_key(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn evidence_page_for_quote(blocks: &[OcrBlockRecord], quote: &str) -> Option<u32> {
+    let quote = evidence_key(quote);
+    blocks
+        .iter()
+        .find(|block| {
+            evidence_key(&block.text).contains(&quote)
+                || evidence_key(&block.raw_text).contains(&quote)
+        })
+        .map(|block| block.page_number)
+}
+
+fn normalize_model_confidence(value: f64) -> u8 {
+    let value = if (0.0..=1.0).contains(&value) && value > 0.0 {
+        value * 100.0
+    } else if value == 0.0 {
+        75.0
+    } else {
+        value
+    };
+    value.round().clamp(0.0, 100.0) as u8
 }
 
 #[tauri::command]
@@ -1328,13 +2635,45 @@ fn build_gap_report(data: &StoreData) -> GapReport {
                 })
                 .take(3)
                 .map(|source| source.title.clone())
-                .collect();
+                .collect::<Vec<_>>();
+            let related_knowledge = data
+                .knowledge_points
+                .iter()
+                .filter(|kp| {
+                    terms.iter().any(|term| {
+                        kp.canonical_name.contains(term)
+                            || kp.definition.contains(term)
+                            || kp.tags.iter().any(|tag| tag.contains(term))
+                    })
+                })
+                .take(5)
+                .map(|kp| kp.canonical_name.clone())
+                .collect::<Vec<_>>();
+            let evidence = related_sources
+                .iter()
+                .map(|title| format!("来源《{title}》与缺口主题相关"))
+                .chain(
+                    related_knowledge
+                        .iter()
+                        .map(|name| format!("知识点「{name}」引用了该主题")),
+                )
+                .collect::<Vec<_>>();
             findings.push(GapFinding {
                 node_id: node.id.clone(),
                 title: node.title.clone(),
+                gap_type: if node.gap {
+                    "explicit_prerequisite".to_owned()
+                } else {
+                    "empty_leaf".to_owned()
+                },
                 reason: reason.to_owned(),
                 severity: severity.to_owned(),
                 related_sources,
+                related_knowledge,
+                evidence,
+                impact: format!("当前节点有 {direct} 个直接知识点、{children} 个子节点。"),
+                next_step: "优先补充该节点的独立定义和至少一条可追溯来源。".to_owned(),
+                scanned_at_ms: unix_ms(),
             });
         }
     }
@@ -1360,6 +2699,12 @@ fn build_gap_report(data: &StoreData) -> GapReport {
         findings,
         scanned_nodes: data.nodes.len(),
         coverage_percent,
+        scanned_at_ms: unix_ms(),
+        rules: vec![
+            "显式 gap 标记".to_owned(),
+            "无知识点且无子节点的叶子".to_owned(),
+            "标题、标签与来源的关联证据".to_owned(),
+        ],
     }
 }
 
@@ -1439,6 +2784,14 @@ pub fn create_node(
     });
     data.operations
         .push(format!("新建节点「{}」", request.title.trim()));
+    push_decision(
+        &mut data,
+        "create_node",
+        "node",
+        &id,
+        &format!("用户新建节点「{}」", request.title.trim()),
+        None,
+    );
     state.save(&data)?;
     Ok(snapshot(&data, Some(id)))
 }
@@ -1468,6 +2821,14 @@ pub fn rename_node(
     let old = std::mem::replace(&mut node.title, title.clone());
     data.operations
         .push(format!("节点重命名：「{old}」→「{title}」"));
+    push_decision(
+        &mut data,
+        "rename_node",
+        "node",
+        &request.node_id,
+        &format!("节点标题由「{old}」改为「{title}」"),
+        None,
+    );
     state.save(&data)?;
     Ok(snapshot(&data, Some(request.node_id)))
 }
@@ -1530,6 +2891,14 @@ pub fn move_node(
     }
     data.operations
         .push(format!("移动节点「{}」到新父节点", node.title));
+    push_decision(
+        &mut data,
+        "move_node",
+        "node",
+        &node.id,
+        &format!("移动到父节点 {}", request.parent_id),
+        None,
+    );
     state.save(&data)?;
     Ok(snapshot(&data, Some(node.id)))
 }
@@ -1564,6 +2933,14 @@ pub fn delete_node(
     }
     data.nodes.retain(|item| item.id != node.id);
     data.operations.push(format!("删除节点「{}」", node.title));
+    push_decision(
+        &mut data,
+        "delete_node",
+        "node",
+        &node.id,
+        &format!("仅删除空节点「{}」", node.title),
+        None,
+    );
     let selected = data
         .nodes
         .iter()
@@ -1627,21 +3004,50 @@ pub fn create_knowledge_point(
         excerpt: truncate_text(definition, 280),
         location: format!("manual://{source_id}"),
         content: definition.to_owned(),
+        ocr_pages: Vec::new(),
+        ocr_blocks: Vec::new(),
+        source_hash: sha256_hex(definition.as_bytes()),
+        source_asset_path: String::new(),
     };
     data.sources.push(source);
     data.knowledge_points.push(KnowledgePointRecord {
         id: kp_id.clone(),
         node_id: request.node_id.clone(),
-        source_id,
+        source_id: source_id.clone(),
         canonical_name: name.to_owned(),
         definition: definition.to_owned(),
         kp_type: kp_type.as_str().to_owned(),
         difficulty: request.difficulty,
-        quote,
+        quote: quote.clone(),
         tags,
         aliases: Vec::new(),
         status: "stable".to_owned(),
     });
+    data.kp_sources.push(KnowledgeSourceLinkRecord {
+        id: new_id("kp-source"),
+        kp_id: kp_id.clone(),
+        source_id: source_id.clone(),
+        quote,
+        block_index: 0,
+        relation: "primary".to_owned(),
+        created_at_ms: unix_ms(),
+    });
+    push_decision(
+        &mut data,
+        "create_manual_kp",
+        "knowledge_point",
+        &kp_id,
+        "用户手动创建知识点",
+        None,
+    );
+    push_decision(
+        &mut data,
+        "create_manual_source",
+        "source",
+        &source_id,
+        "为手动知识点创建可追溯来源",
+        None,
+    );
     data.reviews.push(ReviewRecord {
         kp_id,
         interval_days: 1,
@@ -1653,6 +3059,354 @@ pub fn create_knowledge_point(
     data.operations.push(format!("手动创建知识点「{name}」"));
     state.save(&data)?;
     Ok(snapshot(&data, Some(request.node_id)))
+}
+
+#[tauri::command]
+pub fn update_knowledge_point(
+    state: State<'_, AppState>,
+    request: UpdateKnowledgePointRequest,
+) -> Result<AppSnapshot, String> {
+    let mut data = state.lock()?;
+    if !data.nodes.iter().any(|node| node.id == request.node_id) {
+        return Err("目标知识树节点不存在".to_owned());
+    }
+    let name = request.canonical_name.trim();
+    let definition = request.definition.trim();
+    let quote = request.quote.trim();
+    if name.is_empty() || name.chars().count() > 200 {
+        return Err("知识点名称必须为 1–200 个字符".to_owned());
+    }
+    if definition.is_empty() || definition.chars().count() > 4_000 {
+        return Err("知识点定义必须为 1–4000 个字符".to_owned());
+    }
+    if quote.is_empty() || quote.chars().count() > 2_000 {
+        return Err("原文依据必须为 1–2000 个字符".to_owned());
+    }
+    if !(1..=5).contains(&request.difficulty) {
+        return Err("难度必须在 1–5 之间".to_owned());
+    }
+    let kp_type = KpType::parse(&request.kp_type)
+        .map_err(|_| "知识点类型不合法".to_owned())?
+        .as_str()
+        .to_owned();
+    let status = match request.status.trim() {
+        "stable" | "pending" | "conflict" | "invalid" | "deprecated" => {
+            request.status.trim().to_owned()
+        }
+        _ => return Err("知识点状态不合法".to_owned()),
+    };
+    let mut tags = request
+        .tags
+        .into_iter()
+        .map(|tag| truncate_chars(tag.trim(), 50).to_owned())
+        .filter(|tag| !tag.is_empty())
+        .collect::<Vec<_>>();
+    tags.sort();
+    tags.dedup();
+    tags.truncate(20);
+    let mut aliases = request
+        .aliases
+        .into_iter()
+        .map(|alias| truncate_chars(alias.trim(), 120).to_owned())
+        .filter(|alias| !alias.is_empty())
+        .collect::<Vec<_>>();
+    aliases.sort();
+    aliases.dedup();
+    aliases.truncate(20);
+    let index = data
+        .knowledge_points
+        .iter()
+        .position(|kp| kp.id == request.kp_id)
+        .ok_or_else(|| "没有找到要修改的知识点".to_owned())?;
+    let old_content = serde_json::to_string(&data.knowledge_points[index])
+        .map_err(|error| format!("无法记录知识点修订：{error}"))?;
+    let updated = KnowledgePointRecord {
+        id: request.kp_id.clone(),
+        node_id: request.node_id.clone(),
+        source_id: data.knowledge_points[index].source_id.clone(),
+        canonical_name: name.to_owned(),
+        definition: definition.to_owned(),
+        kp_type,
+        difficulty: request.difficulty,
+        quote: quote.to_owned(),
+        tags,
+        aliases,
+        status,
+    };
+    let new_content =
+        serde_json::to_string(&updated).map_err(|error| format!("无法记录知识点修订：{error}"))?;
+    data.knowledge_points[index] = updated;
+    for link in data
+        .kp_sources
+        .iter_mut()
+        .filter(|link| link.kp_id == request.kp_id && link.relation == "primary")
+    {
+        link.quote = quote.to_owned();
+    }
+    append_knowledge_revision(
+        &mut data,
+        &request.kp_id,
+        "edit",
+        Some(old_content),
+        new_content,
+        request.reason.trim(),
+    );
+    push_decision(
+        &mut data,
+        "edit_knowledge",
+        "knowledge_point",
+        &request.kp_id,
+        "用户修改知识点并创建修订记录",
+        None,
+    );
+    data.operations
+        .push(format!("修改知识点「{name}」并记录修订"));
+    state.save(&data)?;
+    Ok(snapshot(&data, Some(request.node_id)))
+}
+
+#[tauri::command]
+pub fn restore_knowledge_revision(
+    state: State<'_, AppState>,
+    request: RestoreKnowledgeRevisionRequest,
+) -> Result<AppSnapshot, String> {
+    let mut data = state.lock()?;
+    let revision = data
+        .knowledge_revisions
+        .iter()
+        .find(|revision| revision.id == request.revision_id)
+        .cloned()
+        .ok_or_else(|| "没有找到该修订记录".to_owned())?;
+    let restored: KnowledgePointRecord = serde_json::from_str(&revision.new_content)
+        .map_err(|error| format!("修订内容无法恢复：{error}"))?;
+    let index = data
+        .knowledge_points
+        .iter()
+        .position(|kp| kp.id == revision.knowledge_id)
+        .ok_or_else(|| "知识点已被删除，无法恢复该修订".to_owned())?;
+    let old_content = serde_json::to_string(&data.knowledge_points[index])
+        .map_err(|error| format!("无法记录恢复修订：{error}"))?;
+    let new_content =
+        serde_json::to_string(&restored).map_err(|error| format!("无法记录恢复修订：{error}"))?;
+    let node_id = restored.node_id.clone();
+    data.knowledge_points[index] = restored;
+    append_knowledge_revision(
+        &mut data,
+        &revision.knowledge_id,
+        "restore",
+        Some(old_content),
+        new_content,
+        "用户恢复历史修订",
+    );
+    push_decision(
+        &mut data,
+        "restore_knowledge",
+        "knowledge_point",
+        &revision.knowledge_id,
+        "用户从修订历史恢复知识点",
+        None,
+    );
+    state.save(&data)?;
+    Ok(snapshot(&data, Some(node_id)))
+}
+
+#[tauri::command]
+pub fn split_knowledge_point(
+    state: State<'_, AppState>,
+    request: SplitKnowledgePointRequest,
+) -> Result<AppSnapshot, String> {
+    let mut data = state.lock()?;
+    if !data.nodes.iter().any(|node| node.id == request.node_id) {
+        return Err("目标知识树节点不存在".to_owned());
+    }
+    if !(2..=10).contains(&request.parts.len()) {
+        return Err("拆分必须生成 2–10 个知识点".to_owned());
+    }
+    let index = data
+        .knowledge_points
+        .iter()
+        .position(|kp| kp.id == request.kp_id)
+        .ok_or_else(|| "没有找到要拆分的知识点".to_owned())?;
+    let original = data.knowledge_points[index].clone();
+    let old_content =
+        serde_json::to_string(&original).map_err(|error| format!("无法记录拆分修订：{error}"))?;
+    let mut created = Vec::new();
+    for part in request.parts {
+        let name = part.canonical_name.trim();
+        let definition = part.definition.trim();
+        let quote = part.quote.trim();
+        if name.is_empty() || definition.is_empty() || quote.is_empty() {
+            return Err("拆分后的名称、定义和依据均不能为空".to_owned());
+        }
+        if !(1..=5).contains(&part.difficulty) {
+            return Err("拆分后的难度必须在 1–5 之间".to_owned());
+        }
+        let kp_type = KpType::parse(&part.kp_type)
+            .map_err(|_| "拆分后的知识点类型不合法".to_owned())?
+            .as_str()
+            .to_owned();
+        let kp_id = new_id("kp");
+        let mut tags = part.tags;
+        tags.sort();
+        tags.dedup();
+        let mut aliases = part.aliases;
+        aliases.sort();
+        aliases.dedup();
+        let kp = KnowledgePointRecord {
+            id: kp_id.clone(),
+            node_id: request.node_id.clone(),
+            source_id: original.source_id.clone(),
+            canonical_name: truncate_chars(name, 200).to_owned(),
+            definition: truncate_chars(definition, 4_000).to_owned(),
+            kp_type,
+            difficulty: part.difficulty,
+            quote: truncate_chars(quote, 2_000).to_owned(),
+            tags,
+            aliases,
+            status: "stable".to_owned(),
+        };
+        data.kp_sources.push(KnowledgeSourceLinkRecord {
+            id: new_id("kp-source"),
+            kp_id: kp_id.clone(),
+            source_id: original.source_id.clone(),
+            quote: kp.quote.clone(),
+            block_index: 0,
+            relation: "primary".to_owned(),
+            created_at_ms: unix_ms(),
+        });
+        data.reviews.push(ReviewRecord {
+            kp_id: kp_id.clone(),
+            interval_days: 1,
+            reviews: 0,
+            due: true,
+            last_rating: String::new(),
+            memory: crate::model::ReviewMemoryRecord::default(),
+        });
+        created.push(kp);
+    }
+    data.knowledge_points.remove(index);
+    data.knowledge_points.extend(created.iter().cloned());
+    data.kp_sources.retain(|link| link.kp_id != request.kp_id);
+    data.reviews.retain(|review| review.kp_id != request.kp_id);
+    data.knowledge_edges
+        .retain(|edge| edge.from_kp_id != request.kp_id && edge.to_kp_id != request.kp_id);
+    let new_content =
+        serde_json::to_string(&created).map_err(|error| format!("无法记录拆分结果：{error}"))?;
+    append_knowledge_revision(
+        &mut data,
+        &request.kp_id,
+        "split",
+        Some(old_content),
+        new_content,
+        "用户把知识点拆分为多个独立知识点",
+    );
+    push_decision(
+        &mut data,
+        "split_knowledge",
+        "knowledge_point",
+        &request.kp_id,
+        "用户执行知识点拆分",
+        None,
+    );
+    state.save(&data)?;
+    Ok(snapshot(&data, Some(request.node_id)))
+}
+
+#[tauri::command]
+pub fn merge_knowledge_points(
+    state: State<'_, AppState>,
+    request: MergeKnowledgePointsRequest,
+) -> Result<AppSnapshot, String> {
+    let mut data = state.lock()?;
+    let target_index = data
+        .knowledge_points
+        .iter()
+        .position(|kp| kp.id == request.target_kp_id)
+        .ok_or_else(|| "没有找到合并后的目标知识点".to_owned())?;
+    let source_ids = request
+        .source_kp_ids
+        .into_iter()
+        .filter(|id| id != &request.target_kp_id)
+        .collect::<HashSet<_>>();
+    if source_ids.is_empty() {
+        return Err("请选择至少一个要合并的知识点".to_owned());
+    }
+    if !source_ids
+        .iter()
+        .all(|id| data.knowledge_points.iter().any(|kp| &kp.id == id))
+    {
+        return Err("部分待合并知识点已经不存在".to_owned());
+    }
+    let old_target = data.knowledge_points[target_index].clone();
+    let old_content =
+        serde_json::to_string(&old_target).map_err(|error| format!("无法记录合并修订：{error}"))?;
+    let source_points = data
+        .knowledge_points
+        .iter()
+        .filter(|kp| source_ids.contains(&kp.id))
+        .cloned()
+        .collect::<Vec<_>>();
+    for source in source_points {
+        let target = &mut data.knowledge_points[target_index];
+        target.tags.extend(source.tags.clone());
+        target.aliases.extend(source.aliases.clone());
+        target.aliases.push(source.canonical_name.clone());
+    }
+    {
+        let target = &mut data.knowledge_points[target_index];
+        target.tags.sort();
+        target.tags.dedup();
+        target.aliases.sort();
+        target.aliases.dedup();
+    }
+    for link in data
+        .kp_sources
+        .iter_mut()
+        .filter(|link| source_ids.contains(&link.kp_id))
+    {
+        link.kp_id = request.target_kp_id.clone();
+        link.relation = "merged".to_owned();
+    }
+    for edge in &mut data.knowledge_edges {
+        if source_ids.contains(&edge.from_kp_id) {
+            edge.from_kp_id = request.target_kp_id.clone();
+        }
+        if source_ids.contains(&edge.to_kp_id) {
+            edge.to_kp_id = request.target_kp_id.clone();
+        }
+    }
+    data.knowledge_edges
+        .retain(|edge| edge.from_kp_id != edge.to_kp_id);
+    data.knowledge_points
+        .retain(|kp| !source_ids.contains(&kp.id));
+    data.reviews
+        .retain(|review| !source_ids.contains(&review.kp_id));
+    let target_index = data
+        .knowledge_points
+        .iter()
+        .position(|kp| kp.id == request.target_kp_id)
+        .ok_or_else(|| "合并后的目标知识点丢失".to_owned())?;
+    let new_content = serde_json::to_string(&data.knowledge_points[target_index])
+        .map_err(|error| format!("无法记录合并结果：{error}"))?;
+    let node_id = data.knowledge_points[target_index].node_id.clone();
+    append_knowledge_revision(
+        &mut data,
+        &request.target_kp_id,
+        "merge",
+        Some(old_content),
+        new_content,
+        "用户把多个知识点合并到当前知识点",
+    );
+    push_decision(
+        &mut data,
+        "merge_knowledge",
+        "knowledge_point",
+        &request.target_kp_id,
+        "用户执行知识点合并",
+        None,
+    );
+    state.save(&data)?;
+    Ok(snapshot(&data, Some(node_id)))
 }
 
 #[tauri::command]
@@ -1699,18 +3453,27 @@ pub async fn ingest_poll(state: State<'_, AppState>) -> Result<IngestPollRespons
                 parsed.file_name = payload.url.clone();
                 parsed.source_platform = "浏览器插件".to_owned();
                 parsed.source_location = payload.url;
-                {
+                let duplicate = {
                     let mut data = state.lock()?;
-                    data.previews.push(parsed.clone());
-                    data.operations.push(format!(
-                        "浏览器收录《{}》：{} 个候选知识点",
-                        parsed.title,
-                        parsed.candidates.len()
-                    ));
+                    if preview_already_exists(&data, &parsed) {
+                        true
+                    } else {
+                        data.previews.push(parsed.clone());
+                        data.operations.push(format!(
+                            "浏览器收录《{}》：{} 个候选知识点",
+                            parsed.title,
+                            parsed.candidates.len()
+                        ));
+                        false
+                    }
+                };
+                if duplicate {
+                    error = Some("该网页内容已经导入，请勿重复添加".to_owned());
+                } else {
+                    let data = state.lock()?;
+                    state.save(&data)?;
+                    preview = Some(parsed);
                 }
-                let data = state.lock()?;
-                state.save(&data)?;
-                preview = Some(parsed);
             }
             Ok(Err(message)) => error = Some(message),
             Err(join_error) => {
@@ -1730,7 +3493,13 @@ pub async fn ingest_poll(state: State<'_, AppState>) -> Result<IngestPollRespons
 #[tauri::command]
 pub fn reset_data(state: State<'_, AppState>) -> Result<AppSnapshot, String> {
     let mut data = state.fresh_data()?;
-    data.llm = state.lock()?.llm.clone();
+    let (llm, response_style) = {
+        let current = state.lock()?;
+        (current.llm.clone(), current.response_style.clone())
+    };
+    data.llm = llm;
+    data.response_style = response_style;
+    let _ = fs::remove_dir_all(&state.ocr_asset_dir);
     state.save(&data)?;
     let mut snapshot = snapshot(&data, None);
     snapshot.service.model_connected = api_key().ok().flatten().is_some();
@@ -1873,6 +3642,14 @@ fn write_markdown_node(
             } else {
                 output.push_str(&format!("  来源：{} · {}\n", source.title, source.location));
             }
+            if let Some(page) = source
+                .ocr_blocks
+                .iter()
+                .find(|block| evidence_contains(&block.text, &kp.quote))
+                .map(|block| block.page_number)
+            {
+                output.push_str(&format!("  OCR 页码：{page}\n"));
+            }
         }
         if !kp.tags.is_empty() {
             output.push_str(&format!(
@@ -1956,16 +3733,6 @@ fn escape_xml(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-fn load_data(path: &Path) -> Option<StoreData> {
-    let bytes = fs::read(path).ok()?;
-    let mut data: StoreData = serde_json::from_slice(&bytes).ok()?;
-    if !(2..=3).contains(&data.version) {
-        return None;
-    }
-    data.version = 3;
-    Some(data)
-}
-
 fn browser_file_name(url: &str) -> String {
     let path = url
         .split(['?', '#'])
@@ -1995,11 +3762,19 @@ fn content_type_for_path(path: &Path) -> Option<String> {
         "docx" => Some(
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document".to_owned(),
         ),
+        "png" => Some("image/png".to_owned()),
+        "jpg" | "jpeg" => Some("image/jpeg".to_owned()),
+        "webp" => Some("image/webp".to_owned()),
+        "gif" => Some("image/gif".to_owned()),
         _ => None,
     }
 }
 
-fn parse_local_paths(paths: Vec<PathBuf>, mut errors: Vec<String>) -> PickParseResponse {
+fn parse_local_paths(
+    paths: Vec<PathBuf>,
+    mut errors: Vec<String>,
+    asset_dir: &Path,
+) -> PickParseResponse {
     let mut previews = Vec::new();
     for path in paths {
         let name = path
@@ -2032,7 +3807,7 @@ fn parse_local_paths(paths: Vec<PathBuf>, mut errors: Vec<String>) -> PickParseR
                     content_type: content_type_for_path(&path),
                     source_kind: Some("LocalFile".to_owned()),
                 };
-                match parse_import(&request) {
+                match parse_request_with_ocr(&request, asset_dir) {
                     Ok(preview) => previews.push(preview),
                     Err(error) => errors.push(error),
                 }
@@ -2072,27 +3847,168 @@ fn commit_one(
         excerpt: preview.excerpt.clone(),
         location: preview.source_location,
         content: preview.content.clone(),
+        ocr_pages: preview.ocr_pages.clone(),
+        ocr_blocks: preview.ocr_blocks.clone(),
+        source_hash: preview.source_hash.clone(),
+        source_asset_path: preview.source_asset_path.clone(),
     };
+    let preview_title = preview.title.clone();
     let mut imported = 0usize;
+    let mut merged = 0usize;
     for candidate in preview
         .candidates
         .into_iter()
         .filter(|candidate| selected.contains(&candidate.id))
     {
+        let candidate_type = match KpType::parse(&candidate.kp_type) {
+            Ok(value) => value,
+            Err(_) => continue,
+        };
+        let difficulty = match Difficulty::new(candidate.difficulty) {
+            Ok(value) => value,
+            Err(_) => continue,
+        };
+        let input = CandidateInput {
+            candidate: KpCandidate {
+                canonical_name: candidate.canonical_name.clone(),
+                aliases: candidate.aliases.clone(),
+                kp_type: candidate_type,
+                difficulty,
+                definition: Some(candidate.definition.clone()),
+                quote: candidate.quote.clone(),
+                block_index: candidate.block_index,
+                signals: Vec::new(),
+            },
+            kp_id: None,
+            source_id: source_id.clone(),
+            quote: candidate.quote.clone(),
+        };
+        let existing = existing_kps(data);
+        let decision = match kp_match(&[input], &existing, &MatchOptions::default()) {
+            KpMatchOutcome::Ok(result) => result
+                .decisions
+                .into_iter()
+                .next()
+                .ok_or_else(|| "知识点匹配没有返回判断结果".to_owned())?,
+            KpMatchOutcome::Err(error) => {
+                return Err(format!("知识点匹配失败（{}）", error.code));
+            }
+        };
+        if matches!(decision.class, MatchClass::Same | MatchClass::Related)
+            && let Some(target_id) = decision.kp_id.as_deref()
+            && let Some(target) = data
+                .knowledge_points
+                .iter_mut()
+                .find(|kp| kp.id == target_id)
+        {
+            if !target.aliases.contains(&candidate.canonical_name) {
+                target.aliases.push(candidate.canonical_name.clone());
+            }
+            for alias in candidate.aliases {
+                if !target.aliases.contains(&alias) {
+                    target.aliases.push(alias);
+                }
+            }
+            for tag in candidate.signals {
+                if !target.tags.contains(&tag) {
+                    target.tags.push(tag);
+                }
+            }
+            if !data.kp_sources.iter().any(|link| {
+                link.kp_id == target_id
+                    && link.source_id == source_id
+                    && link.quote == candidate.quote
+            }) {
+                data.kp_sources.push(KnowledgeSourceLinkRecord {
+                    id: new_id("kp-source"),
+                    kp_id: target_id.to_owned(),
+                    source_id: source_id.clone(),
+                    quote: candidate.quote.clone(),
+                    block_index: candidate.block_index,
+                    relation: decision.class.as_str().to_owned(),
+                    created_at_ms: unix_ms(),
+                });
+            }
+            push_decision(
+                data,
+                "merge_source",
+                "knowledge_point",
+                target_id,
+                &format!(
+                    "{}；匹配原因 {}；分数 {}",
+                    decision.reason.as_str(),
+                    decision.class.as_str(),
+                    decision.score
+                ),
+                None,
+            );
+            merged += 1;
+            continue;
+        }
         let id = new_id("kp");
+        let is_conflict = decision.class == MatchClass::Conflicting;
         data.knowledge_points.push(KnowledgePointRecord {
             id: id.clone(),
             node_id: node_id.to_owned(),
             source_id: source_id.clone(),
-            canonical_name: candidate.canonical_name,
-            definition: candidate.definition,
-            kp_type: candidate.kp_type,
+            canonical_name: candidate.canonical_name.clone(),
+            definition: candidate.definition.clone(),
+            kp_type: candidate.kp_type.clone(),
             difficulty: candidate.difficulty,
-            quote: candidate.quote,
-            tags: candidate.signals,
-            aliases: candidate.aliases,
-            status: "stable".to_owned(),
+            quote: candidate.quote.clone(),
+            tags: candidate.signals.clone(),
+            aliases: candidate.aliases.clone(),
+            status: if is_conflict {
+                "conflict".to_owned()
+            } else {
+                "stable".to_owned()
+            },
         });
+        data.kp_sources.push(KnowledgeSourceLinkRecord {
+            id: new_id("kp-source"),
+            kp_id: id.clone(),
+            source_id: source_id.clone(),
+            quote: candidate.quote.clone(),
+            block_index: candidate.block_index,
+            relation: if is_conflict {
+                "conflicting".to_owned()
+            } else {
+                "primary".to_owned()
+            },
+            created_at_ms: unix_ms(),
+        });
+        if is_conflict && let Some(target_id) = decision.kp_id {
+            data.knowledge_edges.push(KnowledgeEdgeRecord {
+                id: new_id("kp-edge"),
+                from_kp_id: id.clone(),
+                to_kp_id: target_id.clone(),
+                edge_type: "conflicting".to_owned(),
+                rationale: format!(
+                    "冲突标记 {}；匹配分数 {}",
+                    decision.reason.as_str(),
+                    decision.score
+                ),
+                created_at_ms: unix_ms(),
+            });
+        }
+        push_decision(
+            data,
+            if is_conflict {
+                "create_conflicting_kp"
+            } else {
+                "create_new_kp"
+            },
+            "knowledge_point",
+            &id,
+            &format!(
+                "用户确认从《{}》导入；匹配分类 {}；原因 {}；分数 {}",
+                truncate_chars(&preview_title, 120),
+                decision.class.as_str(),
+                decision.reason.as_str(),
+                decision.score
+            ),
+            None,
+        );
         data.reviews.push(ReviewRecord {
             kp_id: id,
             interval_days: 1,
@@ -2104,20 +4020,186 @@ fn commit_one(
         imported += 1;
     }
     data.sources.push(source);
+    push_decision(
+        data,
+        "import_source",
+        "source",
+        &source_id,
+        &format!("用户确认导入《{}》", truncate_chars(&preview_title, 120)),
+        None,
+    );
     data.operations.push(format!(
-        "整理《{}》：入库 1 个来源、{} 个知识点",
-        preview.title, imported
+        "整理《{}》：入库 1 个来源、{} 个新知识点、{} 个合并来源",
+        preview_title, imported, merged
     ));
     Ok(())
 }
 
 pub fn data_path_for(app_data_dir: &Path, demo_mode: bool) -> PathBuf {
     let file_name = if demo_mode {
+        "desktop-data-demo.sqlite3"
+    } else {
+        "desktop-data.sqlite3"
+    };
+    app_data_dir.join("stellar-companion").join(file_name)
+}
+
+fn legacy_data_path_for(database_path: &Path) -> PathBuf {
+    let file_name = if database_path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.starts_with("desktop-data-demo"))
+    {
         "desktop-data-demo.json"
     } else {
         "desktop-data.json"
     };
-    app_data_dir.join("stellar-companion").join(file_name)
+    database_path.with_file_name(file_name)
+}
+
+fn migrate_store_data(data: &mut StoreData) -> bool {
+    let mut changed = false;
+    if data.version != CURRENT_DATA_VERSION {
+        data.version = CURRENT_DATA_VERSION;
+        changed = true;
+    }
+    let now = unix_ms();
+    let knowledge_points = data.knowledge_points.clone();
+    for kp in knowledge_points {
+        if !data
+            .kp_sources
+            .iter()
+            .any(|link| link.kp_id == kp.id && link.source_id == kp.source_id)
+        {
+            data.kp_sources.push(KnowledgeSourceLinkRecord {
+                id: new_id("kp-source"),
+                kp_id: kp.id,
+                source_id: kp.source_id,
+                quote: kp.quote,
+                block_index: 0,
+                relation: "primary".to_owned(),
+                created_at_ms: now,
+            });
+            changed = true;
+        }
+    }
+    for preview in &mut data.previews {
+        if preview.source_hash.is_empty() {
+            preview.source_hash = sha256_hex(preview.content.as_bytes());
+            changed = true;
+        }
+        let ocr_needs_review = preview
+            .ocr_blocks
+            .iter()
+            .any(|block| block.needs_review && !block.manually_verified);
+        for candidate in &mut preview.candidates {
+            if matches!(
+                candidate.quality.as_str(),
+                "verified" | "draft" | "needs_review" | "low"
+            ) {
+                let assessment = extraction_quality::assess(
+                    &candidate.canonical_name,
+                    &candidate.definition,
+                    &candidate.quote,
+                    &preview.content,
+                    &preview.title,
+                    ocr_needs_review,
+                );
+                candidate.quality = assessment.level.to_owned();
+                candidate.quality_score = assessment.score;
+                candidate.validation_issues = assessment.issues;
+                candidate.evidence_page =
+                    evidence_page_for_quote(&preview.ocr_blocks, &candidate.quote);
+                changed = true;
+            }
+        }
+    }
+    for source in &mut data.sources {
+        if source.source_hash.is_empty() {
+            source.source_hash = sha256_hex(source.content.as_bytes());
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn push_decision(
+    data: &mut StoreData,
+    operation: &str,
+    entity_type: &str,
+    entity_id: &str,
+    reason: &str,
+    run_id: Option<&str>,
+) {
+    data.decision_log.push(DecisionLogRecord {
+        id: new_id("decision"),
+        operation: operation.to_owned(),
+        entity_type: entity_type.to_owned(),
+        entity_id: entity_id.to_owned(),
+        reason: reason.to_owned(),
+        run_id: run_id.map(str::to_owned),
+        created_at_ms: unix_ms(),
+    });
+}
+
+fn append_knowledge_revision(
+    data: &mut StoreData,
+    knowledge_id: &str,
+    operation: &str,
+    old_content: Option<String>,
+    new_content: String,
+    reason: &str,
+) {
+    let revision_number = data
+        .knowledge_revisions
+        .iter()
+        .filter(|revision| revision.knowledge_id == knowledge_id)
+        .map(|revision| revision.revision_number)
+        .max()
+        .unwrap_or_default()
+        .saturating_add(1);
+    data.knowledge_revisions.push(KnowledgeRevisionRecord {
+        id: new_id("kp-revision"),
+        knowledge_id: knowledge_id.to_owned(),
+        revision_number,
+        old_content,
+        new_content,
+        operation: operation.to_owned(),
+        created_at_ms: unix_ms(),
+        actor: "user".to_owned(),
+        reason: reason.to_owned(),
+    });
+}
+
+fn existing_kps(data: &StoreData) -> Vec<ExistingKp> {
+    data.knowledge_points
+        .iter()
+        .filter_map(|kp| {
+            let kp_type = KpType::parse(&kp.kp_type).ok()?;
+            let difficulty = Difficulty::new(kp.difficulty).ok()?;
+            let mut source_ids = data
+                .kp_sources
+                .iter()
+                .filter(|link| link.kp_id == kp.id)
+                .map(|link| link.source_id.clone())
+                .collect::<Vec<_>>();
+            if source_ids.is_empty() {
+                source_ids.push(kp.source_id.clone());
+            }
+            source_ids.sort();
+            source_ids.dedup();
+            Some(ExistingKp {
+                kp_id: kp.id.clone(),
+                canonical_name: kp.canonical_name.clone(),
+                aliases: kp.aliases.clone(),
+                kp_type,
+                difficulty,
+                definition: kp.definition.clone(),
+                source_ids,
+                tags: kp.tags.clone(),
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -2148,6 +4230,10 @@ mod tests {
             excerpt: "测试主题用于验证导出。".to_owned(),
             location: "notes.md".to_owned(),
             content: "测试主题用于验证导出。".to_owned(),
+            ocr_pages: Vec::new(),
+            ocr_blocks: Vec::new(),
+            source_hash: String::new(),
+            source_asset_path: String::new(),
         });
         data.knowledge_points.push(KnowledgePointRecord {
             id: "kp-test".to_owned(),
@@ -2196,6 +4282,40 @@ mod tests {
     }
 
     #[test]
+    fn gap_analysis_uses_deterministic_scan_tool() {
+        let mut data = sample_store();
+        data.knowledge_points.clear();
+        let response = run_gap_agent(&data, "node-test");
+        assert_eq!(response.mode, "local-gap-tool");
+        assert!(response.steps.iter().any(|step| step.tool == "scan_gaps"));
+        assert!(!response.can_apply);
+        assert!(!response.summary.trim().is_empty());
+    }
+
+    #[test]
+    fn knowledge_revision_round_trips_without_unwrap_panics() {
+        let mut data = sample_store();
+        let original = data.knowledge_points[0].clone();
+        let mut changed = original.clone();
+        changed.definition = "修订后的独立定义，用于验证恢复流程。".to_owned();
+        let old_content = serde_json::to_string(&original).expect("old kp json");
+        let new_content = serde_json::to_string(&changed).expect("new kp json");
+        data.knowledge_points[0] = changed;
+        append_knowledge_revision(
+            &mut data,
+            &original.id,
+            "edit",
+            Some(old_content),
+            new_content,
+            "测试修订",
+        );
+        assert_eq!(data.knowledge_revisions.len(), 1);
+        let restored: KnowledgePointRecord =
+            serde_json::from_str(&data.knowledge_revisions[0].new_content).expect("revision json");
+        assert_eq!(restored.definition, "修订后的独立定义，用于验证恢复流程。");
+    }
+
+    #[test]
     fn sibling_titles_must_be_unique() {
         let mut data = empty_data();
         data.nodes.push(TreeNodeRecord {
@@ -2226,7 +4346,9 @@ mod tests {
             .join("fixtures")
             .join("web")
             .join("tech_blog.html");
-        let response = parse_local_paths(vec![fixture], Vec::new());
+        let asset_dir =
+            std::env::temp_dir().join(format!("xjxb-parser-test-assets-{}", std::process::id()));
+        let response = parse_local_paths(vec![fixture], Vec::new(), &asset_dir);
         assert!(response.errors.is_empty());
         assert_eq!(response.previews.len(), 1);
         assert!(!response.previews[0].blocks.is_empty());
@@ -2245,5 +4367,118 @@ mod tests {
         assert_eq!(normalize_kp_type("方法"), "Method");
         assert_eq!(normalize_kp_type("case"), "Case");
         assert_eq!(normalize_kp_type("unknown"), "Concept");
+    }
+
+    #[test]
+    fn matching_candidate_reuses_existing_kp_and_records_source() {
+        let mut data = sample_store();
+        data.kp_sources.clear();
+        data.previews.push(PreviewRecord {
+            id: "preview-merge".to_owned(),
+            file_name: "merge.md".to_owned(),
+            source_platform: "本地文件".to_owned(),
+            source_location: "merge.md".to_owned(),
+            format: "Markdown".to_owned(),
+            title: "第二个来源".to_owned(),
+            author: "测试".to_owned(),
+            language: "zh".to_owned(),
+            confidence: 90,
+            block_count: 1,
+            char_count: 20,
+            input_bytes: 20,
+            blocks: vec!["测试知识点是同一概念的另一种说法。".to_owned()],
+            excerpt: "测试知识点是同一概念的另一种说法。".to_owned(),
+            content: "测试知识点是同一概念的另一种说法。".to_owned(),
+            warnings: Vec::new(),
+            candidates: vec![CandidateRecord {
+                id: "candidate-merge".to_owned(),
+                canonical_name: "测试知识点".to_owned(),
+                definition: "测试知识点是同一概念的另一种说法。".to_owned(),
+                kp_type: "Concept".to_owned(),
+                difficulty: 2,
+                quote: "测试知识点是同一概念的另一种说法。".to_owned(),
+                aliases: vec!["测试概念".to_owned()],
+                signals: vec!["WorkBuddy".to_owned()],
+                origin: "workbuddy".to_owned(),
+                quality: "high".to_owned(),
+                confidence: 90,
+                block_index: 0,
+                quality_score: 90,
+                validation_issues: Vec::new(),
+                evidence_page: None,
+            }],
+            ocr_pages: Vec::new(),
+            ocr_blocks: Vec::new(),
+            ocr_run_id: String::new(),
+            ocr_engine_version: String::new(),
+            ocr_model_version: String::new(),
+            source_asset_path: String::new(),
+            source_hash: String::new(),
+            parse_status: "parsed".to_owned(),
+        });
+        commit_one(
+            &mut data,
+            "preview-merge",
+            "node-test",
+            &["candidate-merge".to_owned()],
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(data.knowledge_points.len(), 1);
+        assert!(data.kp_sources.iter().any(|link| {
+            link.kp_id == "kp-test" && link.source_id != "source-test" && link.relation != "primary"
+        }));
+        assert!(
+            data.decision_log
+                .iter()
+                .any(|decision| decision.operation == "merge_source")
+        );
+    }
+
+    #[test]
+    fn model_quote_must_exist_in_source() {
+        assert!(evidence_contains(
+            "缓存穿透指的是查询根本不存在的数据。",
+            "缓存穿透指的是查询根本不存在的数据"
+        ));
+        assert!(!evidence_contains(
+            "缓存穿透指的是查询根本不存在的数据。",
+            "这是模型编造的另一句话"
+        ));
+        assert_eq!(normalize_model_confidence(0.82), 82);
+        assert_eq!(normalize_model_confidence(82.0), 82);
+    }
+
+    #[test]
+    fn extraction_prompt_requires_grounded_quotes_and_hides_known_names() {
+        let existing = HashSet::from(["已有概念".to_owned()]);
+        let prompt = knowledge_extraction_prompt("标题", "正文中的定义句。", &existing);
+        assert!(prompt.contains("已有概念"));
+        assert!(prompt.contains("逐字存在"));
+        assert!(prompt.contains("不得改写"));
+        assert!(prompt.contains("因果"));
+        assert!(prompt.contains("高低"));
+        assert!(prompt.contains("正文中的定义句"));
+    }
+
+    #[test]
+    fn migration_creates_primary_source_links() {
+        let mut data = sample_store();
+        data.version = 4;
+        data.kp_sources.clear();
+        assert!(migrate_store_data(&mut data));
+        assert_eq!(data.version, CURRENT_DATA_VERSION);
+        assert_eq!(data.kp_sources.len(), 1);
+        assert_eq!(data.kp_sources[0].kp_id, "kp-test");
+        assert_eq!(data.kp_sources[0].source_id, "source-test");
+    }
+
+    #[test]
+    fn indexed_search_returns_ranked_knowledge_points() {
+        let data = sample_store();
+        let result = search_knowledge_in_data(&data, "测试 知识点")
+            .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(result.docs_indexed, 1);
+        assert_eq!(result.hits[0].kp_id, "kp-test");
+        assert!(result.hits[0].canonical_match || result.hits[0].text_match);
     }
 }

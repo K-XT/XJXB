@@ -75,12 +75,19 @@ struct BrokerQrStart {
     poll_after_ms: u64,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 struct BrokerHealth {
     #[serde(default)]
     api_version: u32,
     #[serde(default)]
     capabilities: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrokerRuntimeHealth {
+    pub api_version: u32,
+    pub capabilities: Vec<String>,
 }
 
 pub fn public_status(config: &WorkBuddyConfigRecord) -> WorkBuddyStatus {
@@ -316,6 +323,21 @@ pub async fn ensure_broker_running(
     Err("WorkBuddy 后台服务启动超时".to_owned())
 }
 
+pub async fn probe_broker(broker_url: &str) -> Result<BrokerRuntimeHealth, String> {
+    let broker = validate_broker_url(broker_url)?;
+    let client = Client::builder()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .map_err(|error| format!("创建 Broker 健康检查客户端失败：{error}"))?;
+    let health = broker_health(&client, &broker)
+        .await
+        .ok_or_else(|| "WorkBuddy 后台服务未响应".to_owned())?;
+    Ok(BrokerRuntimeHealth {
+        api_version: health.api_version,
+        capabilities: health.capabilities,
+    })
+}
+
 async fn broker_health(client: &Client, broker: &str) -> Option<BrokerHealth> {
     let response = client.get(format!("{broker}/health")).send().await.ok()?;
     if !response.status().is_success() {
@@ -325,7 +347,12 @@ async fn broker_health(client: &Client, broker: &str) -> Option<BrokerHealth> {
 }
 
 fn broker_supports_chat(health: &BrokerHealth) -> bool {
-    health.api_version >= 2 && health.capabilities.iter().any(|value| value == "chat")
+    health.api_version >= 3
+        && health.capabilities.iter().any(|value| value == "chat")
+        && health
+            .capabilities
+            .iter()
+            .any(|value| value == "persistent-sessions")
 }
 
 fn broker_executable_path() -> Option<std::path::PathBuf> {
@@ -459,6 +486,33 @@ pub async fn cancel_qr_login(login: &ActiveQrLogin) -> Result<(), String> {
     }
     Err(format!(
         "Broker 取消失败（HTTP {}）",
+        response.status().as_u16()
+    ))
+}
+
+pub async fn logout(broker_url: &str) -> Result<(), String> {
+    let broker = validate_broker_url(broker_url)?;
+    let Some(session_id) = broker_session()? else {
+        return Ok(());
+    };
+    let client = Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|error| format!("创建 Broker 客户端失败：{error}"))?;
+    let response = client
+        .delete(format!("{broker}/api/session"))
+        .bearer_auth(session_id)
+        .send()
+        .await
+        .map_err(|error| format!("无法通知 Broker 退出登录：{error}"))?;
+    if response.status().is_success()
+        || response.status() == StatusCode::UNAUTHORIZED
+        || response.status() == StatusCode::NOT_FOUND
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "Broker 退出登录失败（HTTP {}）",
         response.status().as_u16()
     ))
 }
@@ -787,6 +841,20 @@ mod tests {
         assert!(valid_hex(&"b".repeat(64), 64));
         assert!(!valid_hex("not-hex", 7));
         assert!(!valid_hex(&"a".repeat(31), 32));
+    }
+
+    #[test]
+    fn broker_health_requires_persistent_sessions() {
+        let transient = BrokerHealth {
+            api_version: 2,
+            capabilities: vec!["chat".to_owned()],
+        };
+        assert!(!broker_supports_chat(&transient));
+        let persistent = BrokerHealth {
+            api_version: 3,
+            capabilities: vec!["chat".to_owned(), "persistent-sessions".to_owned()],
+        };
+        assert!(broker_supports_chat(&persistent));
     }
 
     #[test]

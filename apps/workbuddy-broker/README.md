@@ -97,12 +97,16 @@ cargo run -p workbuddy-broker
 - 反向代理应保留 `Authorization` 和 `Content-Type`，请求体上限为 2 MB。
 - `client_secret` 只从进程环境读取，不写入仓库、日志或桌面数据。
 - 生产环境应增加请求速率限制、访问日志脱敏和进程级密钥注入。
-- 当前 Broker 会话保存在内存中。Broker 重启后桌面端需要重新登录；后续可接入
-  加密的服务端会话存储。
-- 桌面端自动启动的 Broker 会在桌面窗口关闭后继续运行，因此普通重启客户端不会
-  丢失当前进程内的账号会话。系统重启或 Broker 进程退出后仍需重新扫码。
-- 桌面端“断开账号”只会删除本地 Broker 会话，不会远程撤销用户已经发放的
-  WorkBuddy OAuth 授权。
+- Broker 会话使用 Windows DPAPI 按当前 Windows 用户加密，保存到本地应用数据目录。
+  Broker 或桌面端重启后会自动恢复会话；access token 临近过期时使用 refresh token
+  自动续期。会话不会仅因桌面端关闭、软件重启或长时间未使用而失效；只有用户主动
+  断开、服务端拒绝 refresh token，或没有 refresh token 且 access token 已过期时才清理。
+- Token 刷新采用单航班互斥和会话版本合并，避免资料分析、模型目录等并发请求互相覆盖
+  新令牌；临时刷新失败返回可重试错误，不会删除本机登录凭据。
+- 开发环境可通过 `WORKBUDDY_BROKER_SESSION_PATH` 覆盖加密会话文件路径；该文件不会
+  以明文保存 access token 或 refresh token。
+- 桌面端“断开账号”会同时删除本地凭据和 Broker 侧会话，但不会远程撤销用户已经在
+  WorkBuddy 发放的 OAuth 授权。重新登录仍由 WorkBuddy 官方授权页完成。
 
 ## 边界
 

@@ -348,16 +348,10 @@ fn json_balanced(text: &str) -> bool {
         match ch {
             '"' => in_string = true,
             '{' | '[' => stack.push(ch),
-            '}' => {
-                if stack.pop() != Some('{') {
-                    return false;
-                }
-            }
-            ']' => {
-                if stack.pop() != Some('[') {
-                    return false;
-                }
-            }
+            '}' if stack.pop() != Some('{') => return false,
+            '}' => {}
+            ']' if stack.pop() != Some('[') => return false,
+            ']' => {}
             _ => {}
         }
     }

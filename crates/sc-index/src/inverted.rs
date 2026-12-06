@@ -144,11 +144,7 @@ pub(crate) fn build(
         })
         .collect();
     let count = meta.len() as u64;
-    let avg_len = if count == 0 {
-        0
-    } else {
-        ((total_tokens + count / 2) / count) as u32
-    };
+    let avg_len = (total_tokens + count / 2).checked_div(count).unwrap_or(0) as u32;
     Ok(IndexData {
         docs: meta,
         terms,

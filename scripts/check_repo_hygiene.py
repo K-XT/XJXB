@@ -14,14 +14,13 @@ from scverify import contracts, report
 from scverify.scan import find_lines, iter_files, layer_of, path_owner, read_text
 
 ENTRY_MAX_LINES = 15
-SKELETON_PHASE_CRATES = set(contracts.EXPECTED_MEMBER_NAMES) - {"sc-core", "sc-ingest", "sc-tools", "sc-agent"}
+SKELETON_PHASE_CRATES = set()
 BUSINESS_KEYWORDS = ("struct ", "enum ", "impl ", "trait ", "use ", "const ", "static ")
 ABS_PATH_MARKERS = ("/" + "Users/", "/" + "home/")
 LOCAL_TOOL_MODULES = (
     "scverify",
     "tests",
     "verify_deps",
-    "check_placeholders",
     "check_ci_contract",
     "check_repo_hygiene",
 )
@@ -63,15 +62,13 @@ def check_file_whitelist(root):
         if rule.layer_id == "L5":
             if _is_extension_file(rel, rule):
                 continue
-            violations.append(
-                f"{rel} :: 属 L5 平台绑定层，T-06 内不得存在（启用任务 {rule.owner_task}）"
-            )
-            continue
         name = Path(rel).name
         suffix = Path(name).suffix.lower()
         if name in rule.allowed_manifest_basenames or suffix in rule.allowed_source_suffixes:
             continue
-        violations.append(f"{rel} :: {rule.layer_id} 不允许 {suffix or name}")
+        violations.append(
+            f"{rel} :: {rule.layer_id} 不允许 {suffix or name}（归属 {rule.owner_task}）"
+        )
     return (not violations), f"files={len(files)} violations={len(violations)}", violations
 
 
@@ -88,8 +85,19 @@ def check_forbidden_artifacts(root):
     for rel in iter_files(root):
         name = Path(rel).name
         parts = Path(rel).parts
+        if name == "package.json":
+            hits.append(f"{rel} :: 禁止产物 package.json")
+            continue
         if rel.startswith(contracts.EXTENSION_PATH_PREFIX) and _is_extension_artifact_allowed(name):
             continue
+        rule = layer_of(rel)
+        if rule is not None and rule.layer_id == "L5":
+            suffix = Path(name).suffix.lower()
+            if (
+                name in rule.allowed_manifest_basenames
+                or suffix in rule.allowed_source_suffixes
+            ):
+                continue
         for pattern in contracts.FORBIDDEN_ARTIFACT_PATTERNS:
             if pattern == "node_modules":
                 if pattern in parts:
@@ -128,7 +136,7 @@ def check_crate_header(root):
             violations.append(f"{rel} :: 缺少 //! 文档注释")
         if "不做" not in text:
             violations.append(f"{rel} :: 缺少“本 crate 不做”声明")
-    ok = len(entries) == contracts.EXPECTED_MEMBER_COUNT and not violations
+    ok = len(entries) == contracts.EXPECTED_CRATE_COUNT and not violations
     return ok, f"entries={len(entries)} violations={len(violations)}", violations
 
 
@@ -203,7 +211,9 @@ def invariant_lines(root):
     tool_sources = [rel for rel in files if rel.startswith("scripts/") and rel.endswith(".py")]
     non_rust = [rel for rel in files if rel.endswith(SOURCE_SUFFIXES)]
     tool_part = [rel for rel in non_rust if rel.startswith("scripts/")]
-    platform_part = [rel for rel in non_rust if rel.startswith(contracts.EXTENSION_PATH_PREFIX)]
+    platform_part = [
+        rel for rel in non_rust if (layer := layer_of(rel)) is not None and layer.layer_id == "L5"
+    ]
     other_part = [
         rel for rel in non_rust if rel not in tool_part and rel not in platform_part
     ]
@@ -212,7 +222,7 @@ def invariant_lines(root):
         f"I-1 rust_sources={len(rust_sources)} suffixes=[.rs]",
         f"I-2 tool_sources={len(tool_sources)} suffixes=[.py]",
         f"I-3 nonrust_tool_sources={len(tool_part)} all_in=tool_layer",
-        f"I-3b platform_binding_sources={len(platform_part)} all_in=apps_extension",
+        f"I-3b platform_binding_sources={len(platform_part)} all_in=platform_layer",
         f"I-3c other_nonrust_sources={len(other_part)}",
         f"I-4 forbidden_hits={forbidden_count}",
     ]

@@ -4,6 +4,8 @@
 >
 > **本文档只回答「系统怎么搭、数据怎么流、为什么这么选」。** 需求见总览，视觉见 design.md，操作见 user-guide.md。
 
+> **v0.3.0 实现校准（2026-12-06）**：当前桌面 UI 是 Tauri v2 + 原生 HTML/CSS/JavaScript，不是 Leptos/WASM。WorkBuddy 通过独立本地 `workbuddy-broker` 接入；图片与扫描 PDF 由 Windows `Data.Pdf` + `Media.Ocr` 在本机处理。本文后续的隐藏 WebView SDK 云桥属于历史/后续方案，不是 v0.3.0 的实际依赖。
+
 ---
 
 ## 1. 架构总纲

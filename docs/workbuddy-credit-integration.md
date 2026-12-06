@@ -16,10 +16,13 @@
 - 桌面端只保存短期 Broker 会话，`client_secret`、access token 和 refresh token 不进入桌面数据或 UI。
 - 桌面端递归移除上游响应中的 Token 字段，避免任务临时 Token 被显示或写入业务数据。
 
+已实现：
+
+- Broker 会话使用 Windows DPAPI 加密持久化；Broker 或桌面端重启后自动恢复，并在 access token 临近过期时刷新。
+
 尚未实现：
 
 - ACP SSE + JSON-RPC 流式任务结果和产物同步。
-- Broker 会话的加密持久化；当前服务重启后需要重新登录。
 - 实时积分余额、积分流水和本地模型调用直接扣 WorkBuddy 积分。
 
 扫码登录的“微信”能力由 WorkBuddy 官方 OAuth 授权页承载。公开 Open API 没有

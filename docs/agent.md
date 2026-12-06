@@ -15,7 +15,7 @@
 | 业务语言 | **Rust**（edition 2024） |
 | 形态 | Tauri v2 桌面 / 移动 + MV3 插件 |
 | 后端 | 本地工作台 + 可选在线模型；无自建服务 |
-| 模型 | v0.2.0 支持 OpenAI 兼容 API，Key 仅存系统凭据库 |
+| 模型 | v0.3.0 支持 WorkBuddy Broker 与 OpenAI 兼容 API；会话和 Key 仅存安全存储 |
 | 核心 | `sc-agent` 运行时 + 15 个工具；不是固定管线 |
 
 读的顺序（约 40 分钟）：`project-overview.md` → 本文 §2–§5 → `architecture.md` → `development.md` → 按需查 `design.md` / `user-guide.md`。`todo.md` 每天开工前看一眼。
@@ -133,7 +133,7 @@ ui/                 Leptos 组件 + styles + bridge/
 
 1. 先 `cargo run -p sc-cli -- plan "…" --trace` 看模型到底收到了什么。
 2. 改 `sc-agent/src/prompts/*.md`，**system 段保持逐字稳定**（影响前缀缓存，直接决定积分成本）。
-3. 用 replay 跑 `just test-regress`，对比步数与成功率。
+3. 用 `cargo test -p sc-desktop` 和对应 replay 样本回归步数与成功率。
 4. 同时改 2 处以上 prompt 时，分批提交，否则无法归因。
 
 ### 6.4 排查线上问题

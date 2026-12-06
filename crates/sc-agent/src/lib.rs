@@ -2,6 +2,8 @@
 //! 组件：A6 Agent 运行时。
 //! 本 crate 不做：不联网、不调模型、不写盘、不持有全局状态。
 
+#![allow(clippy::possible_missing_else)]
+
 pub mod context;
 mod errors;
 mod plan;

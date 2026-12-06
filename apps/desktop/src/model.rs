@@ -7,6 +7,9 @@ use std::collections::BTreeMap;
 use sc_parser::api::{Block, ParseOptions, ParseOutcome, ParseRequest};
 use sc_tools::{KpExtractOptions, KpExtractOutcome, kp_extract};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::response_style::ResponseStyleRecord;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -36,7 +39,69 @@ pub struct KnowledgePointRecord {
     pub status: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BoundingBoxRecord {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrBlockRecord {
+    pub id: String,
+    pub page_number: u32,
+    pub block_type: String,
+    pub text: String,
+    #[serde(default)]
+    pub raw_text: String,
+    #[serde(default)]
+    pub confidence: Option<u8>,
+    #[serde(default)]
+    pub bbox: Option<BoundingBoxRecord>,
+    pub reading_order: u32,
+    #[serde(default)]
+    pub needs_review: bool,
+    #[serde(default)]
+    pub manually_verified: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrPageRecord {
+    pub id: String,
+    pub page_number: u32,
+    pub page_kind: String,
+    pub width: u32,
+    pub height: u32,
+    pub render_dpi: u32,
+    #[serde(default)]
+    pub confidence: Option<u8>,
+    pub status: String,
+    #[serde(default)]
+    pub preview_asset_path: String,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct KnowledgeRevisionRecord {
+    pub id: String,
+    pub knowledge_id: String,
+    pub revision_number: u32,
+    pub old_content: Option<String>,
+    pub new_content: String,
+    pub operation: String,
+    pub created_at_ms: u64,
+    pub actor: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceRecord {
     pub id: String,
@@ -51,6 +116,50 @@ pub struct SourceRecord {
     pub location: String,
     #[serde(default)]
     pub content: String,
+    #[serde(default)]
+    pub ocr_pages: Vec<OcrPageRecord>,
+    #[serde(default)]
+    pub ocr_blocks: Vec<OcrBlockRecord>,
+    #[serde(default)]
+    pub source_hash: String,
+    #[serde(default)]
+    pub source_asset_path: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct KnowledgeSourceLinkRecord {
+    pub id: String,
+    pub kp_id: String,
+    pub source_id: String,
+    pub quote: String,
+    #[serde(default)]
+    pub block_index: usize,
+    pub relation: String,
+    pub created_at_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct KnowledgeEdgeRecord {
+    pub id: String,
+    pub from_kp_id: String,
+    pub to_kp_id: String,
+    pub edge_type: String,
+    pub rationale: String,
+    pub created_at_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionLogRecord {
+    pub id: String,
+    pub operation: String,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub reason: String,
+    pub run_id: Option<String>,
+    pub created_at_ms: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -64,9 +173,39 @@ pub struct CandidateRecord {
     pub quote: String,
     pub aliases: Vec<String>,
     pub signals: Vec<String>,
+    #[serde(default = "default_candidate_origin")]
+    pub origin: String,
+    #[serde(default = "default_candidate_quality")]
+    pub quality: String,
+    #[serde(default = "default_candidate_confidence")]
+    pub confidence: u8,
+    #[serde(default)]
+    pub block_index: usize,
+    #[serde(default = "default_candidate_quality_score")]
+    pub quality_score: u8,
+    #[serde(default)]
+    pub validation_issues: Vec<String>,
+    #[serde(default)]
+    pub evidence_page: Option<u32>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+fn default_candidate_origin() -> String {
+    "legacy".to_owned()
+}
+
+fn default_candidate_quality() -> String {
+    "needs_review".to_owned()
+}
+
+fn default_candidate_confidence() -> u8 {
+    70
+}
+
+fn default_candidate_quality_score() -> u8 {
+    60
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewRecord {
     pub id: String,
@@ -87,6 +226,22 @@ pub struct PreviewRecord {
     pub content: String,
     pub warnings: Vec<String>,
     pub candidates: Vec<CandidateRecord>,
+    #[serde(default)]
+    pub ocr_pages: Vec<OcrPageRecord>,
+    #[serde(default)]
+    pub ocr_blocks: Vec<OcrBlockRecord>,
+    #[serde(default)]
+    pub ocr_run_id: String,
+    #[serde(default)]
+    pub ocr_engine_version: String,
+    #[serde(default)]
+    pub ocr_model_version: String,
+    #[serde(default)]
+    pub source_asset_path: String,
+    #[serde(default)]
+    pub source_hash: String,
+    #[serde(default)]
+    pub parse_status: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -144,6 +299,12 @@ pub struct StoreData {
     pub nodes: Vec<TreeNodeRecord>,
     pub knowledge_points: Vec<KnowledgePointRecord>,
     pub sources: Vec<SourceRecord>,
+    #[serde(default)]
+    pub kp_sources: Vec<KnowledgeSourceLinkRecord>,
+    #[serde(default)]
+    pub knowledge_edges: Vec<KnowledgeEdgeRecord>,
+    #[serde(default)]
+    pub decision_log: Vec<DecisionLogRecord>,
     pub previews: Vec<PreviewRecord>,
     pub reviews: Vec<ReviewRecord>,
     pub operations: Vec<String>,
@@ -152,7 +313,31 @@ pub struct StoreData {
     #[serde(default)]
     pub workbuddy: WorkBuddyConfigRecord,
     #[serde(default)]
+    pub response_style: ResponseStyleRecord,
+    #[serde(default)]
     pub agent_runs: Vec<AgentRunRecord>,
+    #[serde(default)]
+    pub knowledge_revisions: Vec<KnowledgeRevisionRecord>,
+    #[serde(default)]
+    pub ocr_runs: Vec<OcrRunRecord>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrRunRecord {
+    pub id: String,
+    pub preview_id: String,
+    pub status: String,
+    pub engine_id: String,
+    pub engine_version: String,
+    pub model_version: String,
+    pub language_hints: Vec<String>,
+    pub profile: String,
+    pub started_at_ms: u64,
+    pub completed_at_ms: u64,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub source_hash: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -163,6 +348,21 @@ pub struct AgentRunRecord {
     pub mode: String,
     pub summary: String,
     pub created_at: String,
+    #[serde(default)]
+    pub created_at_ms: u64,
+    #[serde(default)]
+    pub steps: Vec<AgentRunStepRecord>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentRunStepRecord {
+    pub seq: u8,
+    pub tool: String,
+    pub tool_label: String,
+    pub intent: String,
+    pub status: String,
+    pub detail: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -185,8 +385,12 @@ pub struct AppSnapshot {
     pub nodes: Vec<NodeSummary>,
     pub knowledge_points: Vec<KnowledgePointRecord>,
     pub sources: Vec<SourceRecord>,
+    pub kp_sources: Vec<KnowledgeSourceLinkRecord>,
     pub previews: Vec<PreviewRecord>,
     pub reviews: Vec<ReviewRecord>,
+    pub response_style: ResponseStyleRecord,
+    pub knowledge_revisions: Vec<KnowledgeRevisionRecord>,
+    pub ocr_runs: Vec<OcrRunRecord>,
     pub selected_node_id: String,
     pub stats: SnapshotStats,
     pub service: ServiceStatus,
@@ -260,7 +464,7 @@ pub struct AgentRunResponse {
 
 pub fn empty_data() -> StoreData {
     StoreData {
-        version: 3,
+        version: 6,
         mode: "本地工作台".to_owned(),
         nodes: vec![TreeNodeRecord {
             id: "root-personal".to_owned(),
@@ -273,12 +477,18 @@ pub fn empty_data() -> StoreData {
         }],
         knowledge_points: Vec::new(),
         sources: Vec::new(),
+        kp_sources: Vec::new(),
+        knowledge_edges: Vec::new(),
+        decision_log: Vec::new(),
         previews: Vec::new(),
         reviews: Vec::new(),
         operations: vec!["本地工作台已初始化".to_owned()],
         llm: LlmConfigRecord::default(),
         workbuddy: WorkBuddyConfigRecord::default(),
+        response_style: ResponseStyleRecord::default(),
         agent_runs: Vec::new(),
+        knowledge_revisions: Vec::new(),
+        ocr_runs: Vec::new(),
     }
 }
 
@@ -329,17 +539,23 @@ fn demo_data(framework: &str, article: &[u8]) -> StoreData {
     }
 
     StoreData {
-        version: 3,
+        version: 6,
         mode: "本地演示".to_owned(),
         nodes,
         knowledge_points,
         sources,
+        kp_sources: Vec::new(),
+        knowledge_edges: Vec::new(),
+        decision_log: Vec::new(),
         previews: Vec::new(),
         reviews,
         operations: vec!["外部演示样本已初始化".to_owned()],
         llm: LlmConfigRecord::default(),
         workbuddy: WorkBuddyConfigRecord::default(),
+        response_style: ResponseStyleRecord::default(),
         agent_runs: Vec::new(),
+        knowledge_revisions: Vec::new(),
+        ocr_runs: Vec::new(),
     }
 }
 
@@ -382,8 +598,12 @@ pub fn snapshot(data: &StoreData, selected_node_id: Option<String>) -> AppSnapsh
         nodes,
         knowledge_points: data.knowledge_points.clone(),
         sources: data.sources.clone(),
+        kp_sources: data.kp_sources.clone(),
         previews: data.previews.clone(),
         reviews: data.reviews.clone(),
+        response_style: data.response_style.clone(),
+        knowledge_revisions: data.knowledge_revisions.clone(),
+        ocr_runs: data.ocr_runs.clone(),
         selected_node_id: selected,
         stats: SnapshotStats {
             node_count: data.nodes.len(),
@@ -396,10 +616,10 @@ pub fn snapshot(data: &StoreData, selected_node_id: Option<String>) -> AppSnapsh
             mode: data.mode.clone(),
             model_connected: false,
             message: if data.mode == "本地演示" {
-                "演示样本来自外部目录；Rust 解析与本地工作台已接通，WorkBuddy 账号通道需在设置中连接。"
+                "演示样本来自外部目录；Rust 解析与本地工作台已接通，模型与 WorkBuddy 状态以当前连接面板为准。"
                     .to_owned()
             } else {
-                "Rust 解析、本地知识库与浏览器采集通道已接通；WorkBuddy 账号通道需在设置中连接。"
+                "Rust 解析、本地知识库与浏览器采集通道已接通；模型与 WorkBuddy 状态以当前连接面板为准。"
                     .to_owned()
             },
             version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -467,36 +687,73 @@ pub fn parse_import(request: &ParseFileRequest) -> Result<PreviewRecord, String>
             ));
         }
     };
-    let candidates = match kp_extract(&document, &KpExtractOptions::default()) {
-        KpExtractOutcome::Ok(result) => result
-            .candidates
-            .into_iter()
-            .filter(|candidate| {
-                let chars = candidate.canonical_name.chars().count();
-                (2..=80).contains(&chars)
-            })
-            .take(20)
-            .map(|candidate| CandidateRecord {
-                id: new_id("candidate"),
-                canonical_name: candidate.canonical_name,
-                definition: candidate
-                    .definition
-                    .unwrap_or_else(|| candidate.quote.clone()),
-                kp_type: candidate.kp_type.as_str().to_owned(),
-                difficulty: candidate.difficulty.value(),
-                quote: candidate.quote,
-                aliases: candidate.aliases,
-                signals: candidate
-                    .signals
-                    .iter()
-                    .map(|signal| signal.as_str().to_owned())
-                    .collect(),
-            })
-            .collect(),
-        KpExtractOutcome::Err(error) => {
-            return Err(format!("知识点提取失败（{}）", error.code));
-        }
-    };
+    let title = preferred_source_title(&document, &request.name);
+    let mut candidates: Vec<CandidateRecord> =
+        match kp_extract(&document, &KpExtractOptions::default()) {
+            KpExtractOutcome::Ok(result) => result
+                .candidates
+                .into_iter()
+                .filter(|candidate| {
+                    let chars = candidate.canonical_name.chars().count();
+                    (2..=80).contains(&chars)
+                })
+                .take(20)
+                .map(|candidate| {
+                    let has_definition = candidate.definition.is_some();
+                    let definition = candidate
+                        .definition
+                        .unwrap_or_else(|| candidate.quote.clone());
+                    let assessment = crate::extraction_quality::assess(
+                        &candidate.canonical_name,
+                        &definition,
+                        &candidate.quote,
+                        &document.text,
+                        &title,
+                        false,
+                    );
+                    let signals = candidate
+                        .signals
+                        .iter()
+                        .map(|signal| signal.as_str().to_owned())
+                        .collect::<Vec<_>>();
+                    let mut confidence = 42u8;
+                    if has_definition {
+                        confidence = confidence.saturating_add(16);
+                    }
+                    if !signals.iter().any(|signal| signal == "type_defaulted") {
+                        confidence = confidence.saturating_add(10);
+                    }
+                    if !candidate.aliases.is_empty() {
+                        confidence = confidence.saturating_add(8);
+                    }
+                    if candidate.block_index == 0 {
+                        confidence = confidence.saturating_sub(12);
+                    }
+                    CandidateRecord {
+                        id: new_id("candidate"),
+                        canonical_name: candidate.canonical_name,
+                        definition,
+                        kp_type: candidate.kp_type.as_str().to_owned(),
+                        difficulty: candidate.difficulty.value(),
+                        quote: candidate.quote,
+                        aliases: candidate.aliases,
+                        signals,
+                        origin: "rule".to_owned(),
+                        quality: assessment.level.to_owned(),
+                        confidence: confidence.min(75),
+                        block_index: candidate.block_index,
+                        quality_score: assessment.score,
+                        validation_issues: assessment.issues,
+                        evidence_page: None,
+                    }
+                })
+                .collect::<Vec<CandidateRecord>>(),
+            KpExtractOutcome::Err(error) => {
+                return Err(format!("知识点提取失败（{}）", error.code));
+            }
+        };
+    candidates.retain(|candidate| candidate.canonical_name.trim() != title.trim());
+    supplement_rule_candidates(&document, &title, &mut candidates);
     let format = if extension == "json" {
         "JSON"
     } else {
@@ -508,6 +765,23 @@ pub fn parse_import(request: &ParseFileRequest) -> Result<PreviewRecord, String>
             sc_parser::api_documents::OutputFormat::Image => "图片",
         }
     };
+    let mut warnings = document
+        .warnings
+        .iter()
+        .map(|warning| format!("{:?}", warning.code))
+        .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        warnings
+            .push("未发现足够可信的规则候选；可先保存来源，再配置模型进行语义提取。".to_owned());
+    } else if candidates
+        .iter()
+        .all(|candidate| !crate::extraction_quality::is_ready(&candidate.quality))
+    {
+        warnings.push(format!(
+            "{} 条候选均为待修正或低质量内容，默认不勾选；请核对原文后再确认入库。",
+            candidates.len()
+        ));
+    }
     let preview = PreviewRecord {
         id: new_id("preview"),
         file_name: request.name.clone(),
@@ -519,7 +793,7 @@ pub fn parse_import(request: &ParseFileRequest) -> Result<PreviewRecord, String>
         .to_owned(),
         source_location: request.name.clone(),
         format: format.to_owned(),
-        title: document.metadata.title.clone(),
+        title,
         author: document
             .metadata
             .byline
@@ -533,14 +807,254 @@ pub fn parse_import(request: &ParseFileRequest) -> Result<PreviewRecord, String>
         blocks: document.blocks.iter().take(12).map(block_brief).collect(),
         excerpt: truncate_chars(&document.text, 420).to_owned(),
         content: document.text.clone(),
-        warnings: document
-            .warnings
-            .iter()
-            .map(|warning| format!("{:?}", warning.code))
-            .collect(),
+        warnings,
         candidates,
+        ocr_pages: Vec::new(),
+        ocr_blocks: Vec::new(),
+        ocr_run_id: String::new(),
+        ocr_engine_version: String::new(),
+        ocr_model_version: String::new(),
+        source_asset_path: String::new(),
+        source_hash: sha256_hex(&request.bytes),
+        parse_status: "parsed".to_owned(),
     };
     Ok(preview)
+}
+
+fn preferred_source_title(document: &sc_parser::api::ParseDocument, file_name: &str) -> String {
+    let stem = Path::new(file_name)
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .trim();
+    let metadata = document.metadata.title.trim();
+    if !metadata.is_empty() && metadata != stem && metadata.chars().count() > 3 {
+        return metadata.to_owned();
+    }
+    document
+        .blocks
+        .iter()
+        .find_map(|block| match block {
+            Block::Heading { text, .. } => {
+                let text = text.trim();
+                (text.chars().count() > metadata.chars().count() && !text.is_empty())
+                    .then(|| text.to_owned())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| {
+            if metadata.is_empty() {
+                stem.to_owned()
+            } else {
+                metadata.to_owned()
+            }
+        })
+}
+
+fn supplement_rule_candidates(
+    document: &sc_parser::api::ParseDocument,
+    title: &str,
+    candidates: &mut Vec<CandidateRecord>,
+) {
+    if candidates
+        .iter()
+        .filter(|candidate| crate::extraction_quality::is_ready(&candidate.quality))
+        .count()
+        >= 3
+    {
+        return;
+    }
+    let mut seen = candidates
+        .iter()
+        .map(|candidate| candidate.canonical_name.to_lowercase())
+        .collect::<std::collections::HashSet<_>>();
+    for (block_index, block) in document.blocks.iter().enumerate() {
+        let Block::Paragraph { text } = block else {
+            continue;
+        };
+        for sentence in sentence_segments(text) {
+            if sentence.chars().count() < 20 || sentence.chars().count() > 240 {
+                continue;
+            }
+            let Some((name, kp_type)) = rule_name_and_type(sentence) else {
+                continue;
+            };
+            let normalized = name.to_lowercase();
+            if seen.contains(&normalized) || name == title {
+                continue;
+            }
+            let assessment = crate::extraction_quality::assess(
+                name,
+                sentence,
+                sentence,
+                &document.text,
+                title,
+                false,
+            );
+            seen.insert(normalized);
+            let confidence = assessment.score.saturating_sub(5).min(82);
+            candidates.push(CandidateRecord {
+                id: new_id("candidate"),
+                canonical_name: name.to_owned(),
+                definition: sentence.to_owned(),
+                kp_type,
+                difficulty: 3,
+                quote: sentence.to_owned(),
+                aliases: Vec::new(),
+                signals: vec!["rule-sentence".to_owned()],
+                origin: "rule".to_owned(),
+                quality: assessment.level.to_owned(),
+                confidence,
+                block_index,
+                quality_score: assessment.score,
+                validation_issues: assessment.issues,
+                evidence_page: None,
+            });
+            if candidates.len() >= 12 {
+                return;
+            }
+        }
+    }
+}
+
+fn sentence_segments(text: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    let mut start = 0usize;
+    for (index, character) in text.char_indices() {
+        if matches!(character, '。' | '！' | '？' | '；' | ';') {
+            let end = index + character.len_utf8();
+            let segment = text[start..end].trim();
+            if !segment.is_empty() {
+                segments.push(segment);
+            }
+            start = end;
+        }
+    }
+    let tail = text[start..].trim();
+    if !tail.is_empty() {
+        segments.push(tail);
+    }
+    segments
+}
+
+fn rule_name_and_type(sentence: &str) -> Option<(&str, String)> {
+    const PREDICATES: &[(&str, &str)] = &[
+        ("是指", "概念"),
+        ("通过", "方法"),
+        ("显示", "方法"),
+        ("提升", "概念"),
+        ("发现", "方法"),
+        ("补充", "方法"),
+        ("纳入", "方法"),
+        ("收敛", "方法"),
+        ("包含", "概念"),
+        ("包括", "概念"),
+        ("采用", "方法"),
+        ("遵循", "方法"),
+        ("支持", "工具"),
+        ("强调", "方法"),
+        ("适合", "方法"),
+        ("覆盖", "方法"),
+        ("保持", "概念"),
+        ("针对", "方法"),
+        ("决定", "方法"),
+        ("影响", "方法"),
+        ("提供", "方法"),
+    ];
+    let mut matches = PREDICATES
+        .iter()
+        .filter_map(|(predicate, alias)| {
+            sentence.find(predicate).map(|position| (position, *alias))
+        })
+        .collect::<Vec<_>>();
+    matches.sort_by_key(|(position, _)| *position);
+    for (position, alias) in matches {
+        let mut name = sentence[..position].trim_matches(|character: char| {
+            character.is_whitespace()
+                || matches!(character, '，' | ',' | '：' | ':' | '“' | '”' | '（' | '）')
+        });
+        for prefix in [
+            "其中一处",
+            "另一处",
+            "第三处",
+            "作者随后",
+            "团队随后",
+            "文档中",
+            "所有改动都",
+            "所有改动",
+            "下一步计划",
+        ] {
+            name = name.strip_prefix(prefix).unwrap_or(name).trim();
+        }
+        for suffix in ["将", "统一", "随后", "阶段", "方面", "过程"] {
+            name = name.strip_suffix(suffix).unwrap_or(name).trim();
+        }
+        let chars = name.chars().count();
+        if !(4..=24).contains(&chars)
+            || name.starts_with("这")
+            || name.starts_with("本节")
+            || name.starts_with("示例")
+            || name.starts_with("调用方")
+            || name.starts_with("购买前")
+            || name.starts_with("综合")
+            || name.starts_with("楼主")
+            || name.starts_with("提问者")
+            || name.starts_with("我")
+            || name.starts_with("我们")
+            || name.starts_with("第一周")
+            || name.starts_with("第二周")
+            || name.starts_with("第三周")
+            || name.starts_with("随后")
+            || name.starts_with("后来")
+            || name.starts_with("同时")
+            || name.starts_with("此外")
+            || name.starts_with("例如")
+            || name.starts_with("比如")
+            || name.starts_with("然而")
+            || name.starts_with("不过")
+            || name.starts_with("因此")
+            || name.starts_with("所以")
+            || name.starts_with("但是")
+            || name.starts_with("如果")
+            || name.contains("会返回")
+            || name.contains("展示了")
+            || name.contains("依次")
+            || name.contains("是否")
+            || name.ends_with('并')
+            || name.contains("正在")
+            || name.contains("使得")
+            || name.contains("使用")
+            || name.contains("要求")
+            || name.contains("可以")
+            || name.contains("能够")
+            || name.contains("进行")
+            || name.contains("得到")
+            || name.contains("返回")
+            || name.contains("展示")
+            || name.contains("覆盖")
+            || name.contains("采用")
+            || name.contains("支持")
+            || name.contains("包含")
+            || name.contains("需要")
+            || name.contains("认为")
+            || name.contains("成为")
+            || name.contains("完成")
+            || name.ends_with('了')
+            || (chars > 6 && name.contains('让'))
+            || (chars > 12 && name.contains('的'))
+        {
+            continue;
+        }
+        return Some((name, alias.to_owned()));
+    }
+    None
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn json_to_markdown(raw: &[u8]) -> Result<Vec<u8>, String> {
@@ -626,6 +1140,10 @@ fn seed_sources() -> Vec<SourceRecord> {
             location: "https://example.com/growth-playbook".to_owned(),
             content: "增长不是单点动作，而是围绕用户价值建立可重复的实验闭环。先找到北极星指标，再拆解获客、激活、留存、变现与推荐链路。"
                 .to_owned(),
+            ocr_pages: Vec::new(),
+            ocr_blocks: Vec::new(),
+            source_hash: String::new(),
+            source_asset_path: String::new(),
         },
         SourceRecord {
             id: "source-retention".to_owned(),
@@ -641,6 +1159,10 @@ fn seed_sources() -> Vec<SourceRecord> {
             location: "retention-handbook.pdf".to_owned(),
             content: "留存曲线回答用户是否持续获得价值。平坦尾部代表稳定核心用户，持续下探则说明激活质量或产品价值存在问题。"
                 .to_owned(),
+            ocr_pages: Vec::new(),
+            ocr_blocks: Vec::new(),
+            source_hash: String::new(),
+            source_asset_path: String::new(),
         },
         SourceRecord {
             id: "source-funnel".to_owned(),
@@ -656,6 +1178,10 @@ fn seed_sources() -> Vec<SourceRecord> {
             location: "metrics-notes.md".to_owned(),
             content: "漏斗分析必须先把业务过程拆成互斥且可观测的阶段，再比较转化率和停留时长，不能只看最终转化。"
                 .to_owned(),
+            ocr_pages: Vec::new(),
+            ocr_blocks: Vec::new(),
+            source_hash: String::new(),
+            source_asset_path: String::new(),
         },
     ]
 }
@@ -814,6 +1340,10 @@ fn parsed_fixture_sample(article: &[u8]) -> Option<(SourceRecord, Option<Knowled
         excerpt: truncate_chars(&document.text, 280).to_owned(),
         location: "fixtures/web/tech_blog.html".to_owned(),
         content: document.text.clone(),
+        ocr_pages: Vec::new(),
+        ocr_blocks: Vec::new(),
+        source_hash: sha256_hex(document.text.as_bytes()),
+        source_asset_path: String::new(),
     };
     let kp = match kp_extract(&document, &KpExtractOptions::default()) {
         KpExtractOutcome::Ok(result) => {
@@ -928,6 +1458,15 @@ mod tests {
                 assert_eq!(preview.format, "HTML");
                 assert!(!preview.blocks.is_empty());
                 assert!(preview.confidence >= 30);
+                let ready = preview
+                    .candidates
+                    .iter()
+                    .filter(|candidate| crate::extraction_quality::is_ready(&candidate.quality))
+                    .count();
+                assert!(ready >= 3, "candidates={:?}", preview.candidates);
+                assert!(preview.candidates.iter().all(|candidate| {
+                    candidate.canonical_name != "把解析器拆成小模块的实践记录"
+                }));
             }
             Err(error) => panic!("fixture unexpectedly failed: {error}"),
         }
@@ -948,9 +1487,94 @@ mod tests {
     }
 
     #[test]
+    fn product_page_does_not_promote_narrative_fragments() {
+        let article_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("fixtures")
+            .join("web")
+            .join("product_page.html");
+        let bytes = match std::fs::read(article_path) {
+            Ok(bytes) => bytes,
+            Err(error) => panic!("external fixture missing: {error}"),
+        };
+        let preview = parse_import(&ParseFileRequest {
+            name: "product_page.html".to_owned(),
+            bytes,
+            content_type: Some("text/html; charset=utf-8".to_owned()),
+            source_kind: Some("LocalFile".to_owned()),
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+        assert!(preview.candidates.iter().all(|candidate| {
+            !candidate.canonical_name.starts_with("综合")
+                && !candidate.canonical_name.starts_with("购买前")
+                && !candidate.canonical_name.ends_with('并')
+                && !candidate.canonical_name.contains("是否支持")
+        }));
+    }
+
+    #[test]
+    fn news_page_does_not_promote_action_phrases() {
+        let article_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("fixtures")
+            .join("web")
+            .join("news_portal.html");
+        let bytes = match std::fs::read(article_path) {
+            Ok(bytes) => bytes,
+            Err(error) => panic!("external fixture missing: {error}"),
+        };
+        let preview = parse_import(&ParseFileRequest {
+            name: "news_portal.html".to_owned(),
+            bytes,
+            content_type: Some("text/html; charset=utf-8".to_owned()),
+            source_kind: Some("LocalFile".to_owned()),
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+        assert!(preview.candidates.iter().all(|candidate| {
+            !candidate.canonical_name.starts_with("实验")
+                && !candidate.canonical_name.starts_with("审稿人")
+                && !candidate.canonical_name.contains("使用")
+                && !candidate.canonical_name.contains("要求")
+                && !candidate.canonical_name.ends_with('了')
+        }));
+    }
+
+    #[test]
+    fn forum_dialogue_fragments_are_not_high_quality() {
+        let article_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("fixtures")
+            .join("web")
+            .join("forum_qna.html");
+        let bytes = match std::fs::read(article_path) {
+            Ok(bytes) => bytes,
+            Err(error) => panic!("external fixture missing: {error}"),
+        };
+        let preview = parse_import(&ParseFileRequest {
+            name: "forum_qna.html".to_owned(),
+            bytes,
+            content_type: Some("text/html; charset=utf-8".to_owned()),
+            source_kind: Some("LocalFile".to_owned()),
+        })
+        .unwrap_or_else(|error| panic!("{error}"));
+        assert!(preview.candidates.iter().all(|candidate| {
+            !crate::extraction_quality::is_ready(&candidate.quality)
+                || (!candidate.canonical_name.starts_with("楼主")
+                    && !candidate.canonical_name.ends_with('了')
+                    && !candidate
+                        .validation_issues
+                        .iter()
+                        .any(|issue| issue.contains("观察结果") || issue.contains("叙述")))
+        }));
+    }
+
+    #[test]
     fn release_seed_contains_only_product_root() {
         let data = empty_data();
-        assert_eq!(data.version, 3);
+        assert_eq!(data.version, 6);
         assert_eq!(data.mode, "本地工作台");
         assert_eq!(data.nodes.len(), 1);
         assert_eq!(data.nodes[0].id, "root-personal");

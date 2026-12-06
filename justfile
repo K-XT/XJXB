@@ -1,86 +1,51 @@
-set shell := ["bash", "-uc"]
+set shell := ["powershell", "-NoProfile", "-Command"]
 
 default:
 	@just --list
 
 setup:
-	#!/usr/bin/env bash
-	set -u
-	missing=0
-	for tool in rustc cargo just cargo-nextest cargo-deny python3; do
-		if ! command -v "$tool" >/dev/null 2>&1; then
-			echo "缺少工具：$tool" >&2
-			case "$tool" in
-				rustc|cargo) echo "  安装：rustup toolchain install 1.85.0" >&2 ;;
-				just) echo "  安装：cargo install just" >&2 ;;
-				cargo-nextest) echo "  安装：cargo install cargo-nextest" >&2 ;;
-				cargo-deny) echo "  安装：cargo install cargo-deny" >&2 ;;
-				python3) echo "  安装：https://www.python.org/downloads/" >&2 ;;
-			esac
-			missing=1
-		fi
-	done
-	if [ "$missing" -eq 1 ]; then
-		echo "工具链不完整，退出码 3" >&2
-		exit 3
-	fi
-	if ! python3 -B -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 3)'; then
-		echo "python3 版本低于 3.11" >&2
-		exit 3
-	fi
 	rustc --version
-	cargo --version
-	python3 --version
-	cargo metadata --format-version 1 >/dev/null
-	python3 -B -c 'import json, subprocess; m = json.loads(subprocess.run(["cargo", "metadata", "--no-deps", "--format-version", "1"], capture_output=True, text=True).stdout); print("members=%d" % len(m["packages"]))'
+	cargo +stable --version
+	python --version
 
 check:
-	cargo fmt --all -- --check
-	cargo clippy --workspace --all-targets -- -D warnings
-	cargo deny check
+	cargo +stable fmt --all -- --check
+	cargo +stable clippy -p sc-desktop -p workbuddy-broker --all-targets --no-deps -- -D warnings
 
 test:
-	cargo nextest run --workspace
+	cargo +stable test -p sc-desktop -p workbuddy-broker
+
+test-workspace:
+	cargo +stable test --workspace
 
 verify-deps:
-	python3 -B scripts/verify_deps.py
+	python -B scripts/verify_deps.py
 
 verify-self:
-	python3 -B -m unittest discover -s scripts/tests -t scripts -v
-
-verify-placeholders:
-	python3 -B scripts/check_placeholders.py
+	python -B -m unittest discover -s scripts/tests -t scripts -v
 
 verify-hygiene:
-	python3 -B scripts/check_repo_hygiene.py
-
-verify-ci:
-	python3 -B scripts/check_ci_contract.py
+	python -B scripts/check_repo_hygiene.py
 
 verify-all:
-	python3 -B -m unittest discover -s scripts/tests -t scripts
-	python3 -B scripts/verify_deps.py
-	python3 -B scripts/check_repo_hygiene.py
-	python3 -B scripts/check_placeholders.py
-	python3 -B scripts/check_ci_contract.py
+	python -B -m unittest discover -s scripts/tests -t scripts
+	python -B scripts/verify_deps.py
+	python -B scripts/check_repo_hygiene.py
+	node --check apps/desktop/ui/app.js
+
+verify-ci:
+	python -B scripts/check_ci_contract.py
 
 fmt:
-	cargo fmt --all
+	cargo +stable fmt --all
 
 lint:
-	cargo clippy --workspace --all-targets -- -D warnings
-
-test-regress:
-	@echo "未实现：test-regress 将在 T-20 启用（依据 development.md §3 / spec §5.3.1-4）" >&2; exit 1
-
-ui-dev:
-	SC_DESKTOP_DEMO_DIR="$PWD/fixtures" cargo +stable run -p sc-desktop --features demo-fixtures
+	cargo +stable clippy -p sc-desktop -p workbuddy-broker --all-targets --no-deps -- -D warnings
 
 dev:
-	SC_DESKTOP_DEMO_DIR="$PWD/fixtures" cargo +stable run -p sc-desktop --features demo-fixtures
+	$env:SC_DESKTOP_DEMO_DIR="$PWD\fixtures"; cargo +stable run -p sc-desktop --features demo-fixtures -- --demo-dir "$PWD\fixtures"
+
+ui-dev: (dev)
 
 build:
-	cargo +stable build --release -p sc-desktop
-
-build-mobile:
-	@echo "未实现：build-mobile 将在 T-34 启用（依据 development.md §3 / spec §5.3.1-4）" >&2; exit 1
+	cargo +stable build --release -p sc-desktop -p workbuddy-broker

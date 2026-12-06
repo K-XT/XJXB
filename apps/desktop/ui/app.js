@@ -38,6 +38,7 @@ const state = {
     balanceAvailable: false,
     message: "通过自建 OAuth Broker 连接 WorkBuddy 账号。",
   },
+  modelHealth: null,
   workbuddyProfile: null,
   workbuddyResult: null,
   workbuddyQr: null,
@@ -48,16 +49,28 @@ const state = {
   workbuddyExtractionBusy: false,
   workbuddySuggestedNodes: [],
   workbuddySuggestedPreviewId: null,
+  responseStyleQuestionnaire: null,
+  storage: null,
+  styleQuiz: {
+    index: 0,
+    answers: {},
+    result: null,
+    returnToSettings: false,
+    saving: false,
+  },
   ingest: null,
   ingestPollBusy: false,
   ingestTimer: null,
   showReviewAnswer: false,
+  rootShowAll: false,
+  searchSequence: 0,
+  searchTimer: null,
   messages: [
     {
       role: "assistant",
       initial: true,
       summary:
-        "我可以直接使用当前本地知识树和来源资料。配置在线模型后，可执行单 Agent 回答或多 Agent 分工汇总；不配置时仍可使用本地整理策略。",
+        "我可以直接使用当前本地知识树和来源资料。在线模型可用时可执行单 Agent 回答或多 Agent 分工汇总；未配置时仍可使用本地整理策略。",
     },
   ],
 };
@@ -193,7 +206,22 @@ function knowledgeForNode(nodeId) {
 }
 
 function sourceForKnowledge(kp) {
-  return sourceById(kp.sourceId);
+  return sourcesForKnowledge(kp)[0] || sourceById(kp.sourceId);
+}
+
+function sourcesForKnowledge(kp) {
+  const links = (state.data?.kpSources || [])
+    .filter((link) => link.kpId === kp.id)
+    .sort((left, right) => {
+      const primaryDelta =
+        Number(right.relation === "primary") - Number(left.relation === "primary");
+      if (primaryDelta) return primaryDelta;
+      return left.createdAtMs - right.createdAtMs;
+    });
+  const sourceIds = links.length ? links.map((link) => link.sourceId) : [kp.sourceId];
+  return [...new Set(sourceIds)]
+    .map(sourceById)
+    .filter(Boolean);
 }
 
 function typeMeta(type) {
@@ -212,7 +240,27 @@ function difficultyLabel(difficulty) {
 function statusLabel(status) {
   if (status === "conflict") return "存在对立观点";
   if (status === "pending") return "待确认";
+  if (status === "invalid") return "已标记错误";
+  if (status === "deprecated") return "已过时";
   return "";
+}
+
+function candidateReady(candidate) {
+  return candidate?.quality === "high" || candidate?.quality === "verified";
+}
+
+function candidateQualityMeta(candidate) {
+  return {
+    high: { label: "高质量", className: "success" },
+    verified: { label: "已校验", className: "success" },
+    needs_review: { label: "待修正", className: "warning" },
+    low: { label: "低质量", className: "danger" },
+    draft: { label: "规则草稿", className: "warning" },
+  }[candidate?.quality] || { label: "待校对", className: "warning" };
+}
+
+function confidenceText(value, kind = "解析") {
+  return Number(value) > 0 ? `${kind}置信度 ${Number(value)}%` : `${kind}置信度未提供`;
 }
 
 function selectedNode() {
@@ -227,8 +275,12 @@ async function boot() {
     await refresh(false);
     await refreshLlmConfig();
     await refreshWorkBuddyStatus();
+    void refreshModelHealth();
     await refreshIngestStatus();
+    await refreshStorageStatus();
     startIngestPolling();
+    if (state.storage?.writeBlocked) openStorageRecovery();
+    await maybeOpenStyleOnboarding();
   } catch (error) {
     renderFatal(error);
   }
@@ -277,6 +329,40 @@ async function refreshWorkBuddyStatus() {
     };
     state.workbuddyProfile = null;
   }
+  if (state.data) renderAll();
+}
+
+async function refreshModelHealth() {
+  if (state.modelHealth) {
+    state.modelHealth = { ...state.modelHealth, status: "checking" };
+    if (state.data) renderAll();
+  }
+  try {
+    state.modelHealth = await invoke("model_health");
+  } catch (error) {
+    state.modelHealth = {
+      status: "invalid",
+      provider: null,
+      model: null,
+      healthCheck: false,
+      sessionValid: false,
+      modelCatalogAvailable: false,
+      errorCode: "model.health.failed",
+      errorMessage: formatError(error),
+      suggestedAction: "retry",
+    };
+  }
+  if (state.data) renderAll();
+}
+
+function modelHealthLabel(health = state.modelHealth) {
+  if (!health || health.status === "unconfigured") return "尚未配置模型";
+  if (health.status === "checking") return "正在检查模型连接";
+  if (health.status === "ready") {
+    return `${health.provider === "workbuddy" ? "WorkBuddy" : "兼容 API"} · ${health.model || "模型可用"}`;
+  }
+  if (health.status === "invalid") return "模型配置失效，需要修复";
+  return "已登录，模型暂不可用";
 }
 
 function restorePreferences() {
@@ -327,9 +413,22 @@ function bindEvents() {
     agentInput.style.height = "auto";
     agentInput.style.height = `${Math.min(agentInput.scrollHeight, 130)}px`;
   });
-  searchInput.addEventListener("input", renderSearch);
+  searchInput.addEventListener("input", () => {
+    if (state.searchTimer) window.clearTimeout(state.searchTimer);
+    if (!searchInput.value.trim()) {
+      searchResults.hidden = true;
+      searchResults.innerHTML = "";
+      return;
+    }
+    searchResults.hidden = false;
+    searchResults.innerHTML = `<div class="tree-empty">正在搜索…</div>`;
+    state.searchTimer = window.setTimeout(() => {
+      state.searchTimer = null;
+      void renderSearch();
+    }, 300);
+  });
   searchInput.addEventListener("focus", () => {
-    if (searchInput.value.trim()) renderSearch();
+    if (searchInput.value.trim()) void renderSearch();
   });
   document.addEventListener("click", handleDelegatedClick);
   document.addEventListener("change", handleDelegatedChange);
@@ -418,11 +517,13 @@ function renderAll() {
   document.getElementById("sourceCount").textContent = String(state.data.stats.sourceCount);
   document.getElementById("knowledgeCount").textContent = String(state.data.stats.knowledgeCount);
   document.getElementById("agentRuntimeStatus").textContent =
-    state.workbuddy.connected && state.workbuddy.model
-      ? `WorkBuddy · ${state.workbuddy.model}`
-      : state.llm.configured
-        ? "兼容 API · 多 Agent 可用"
-        : "本地策略 · 未选择模型";
+    state.modelHealth?.status === "ready"
+      ? modelHealthLabel()
+      : state.modelHealth
+        ? modelHealthLabel()
+        : state.llm.configured
+          ? "兼容 API · 待检查"
+          : "本地策略 · 未选择模型";
   document.getElementById("quickOrganizeLabel").textContent = state.data.previews.length
     ? "整理收件箱"
     : "分析已有知识";
@@ -442,6 +543,19 @@ async function refreshIngestStatus() {
       tokenActive: false,
       received: 0,
       lastError: formatError(error),
+    };
+  }
+}
+
+async function refreshStorageStatus() {
+  try {
+    state.storage = await invoke("storage_status");
+  } catch (error) {
+    state.storage = {
+      ready: false,
+      writeBlocked: true,
+      backupCount: 0,
+      error: `本地存储状态读取失败：${formatError(error)}`,
     };
   }
 }
@@ -488,7 +602,7 @@ function renderTree() {
   treeRoot.innerHTML =
     rendered ||
     `<div class="tree-empty">当前筛选条件下没有节点<br>切回“全部”查看完整知识树</div>`;
-  renderSearch();
+  void renderSearch();
 }
 
 function visibleTreeIds() {
@@ -559,6 +673,10 @@ function renderKnowledge() {
     contentRoot.innerHTML = "";
     return;
   }
+  if (node.id === "root-personal" && !state.rootShowAll) {
+    renderLearningDashboard(node);
+    return;
+  }
   const breadcrumbs = ancestorsOf(node.id)
     .map(
       (item, index) =>
@@ -568,7 +686,9 @@ function renderKnowledge() {
   const allKnowledge = knowledgeForNode(node.id);
   const directKnowledge = state.data.knowledgePoints.filter((kp) => kp.nodeId === node.id);
   const inboxCount = state.data.previews.length;
-  const sourceIds = new Set(allKnowledge.map((kp) => kp.sourceId));
+  const sourceIds = new Set(
+    allKnowledge.flatMap((kp) => sourcesForKnowledge(kp).map((source) => source.id)),
+  );
   const sources = state.data.sources.filter((source) => sourceIds.has(source.id));
   const gapMarkup = node.gap
     ? `<section class="gap-banner">
@@ -635,6 +755,83 @@ function renderKnowledge() {
   `;
 }
 
+function renderLearningDashboard(node) {
+  const due = state.data.reviews.filter((review) => review.due).length;
+  const previews = state.data.previews;
+  const reviewCandidates = previews.reduce(
+    (sum, preview) =>
+      sum +
+      preview.candidates.filter((candidate) => !candidateReady(candidate)).length,
+    0,
+  );
+  const ocrPages = previews.reduce(
+    (sum, preview) =>
+      sum +
+      (preview.ocrPages || []).filter((page) => page.status !== "completed").length,
+    0,
+  );
+  const recent = (state.data.operations || []).slice(-5).reverse();
+  const children = state.data.nodes
+    .filter((item) => item.parentId === node.id)
+    .slice(0, 8)
+    .map((item) => `
+      <button class="knowledge-card" type="button" data-action="select-node" data-node-id="${escapeHtml(item.id)}">
+        <div class="card-top">
+          <span class="type-symbol">${icon("folder-tree", 14)}</span>
+          <span class="card-title">${escapeHtml(item.title)}</span>
+        </div>
+        <p class="card-definition">${Number(item.kpCount || 0)} 个直属知识点 · ${Number(item.childCount || 0)} 个子节点</p>
+      </button>
+    `)
+    .join("");
+  contentRoot.innerHTML = `
+    <div class="page-kicker">${icon("sparkles", 14)} LEARNING COMMAND CENTER</div>
+    <header class="page-header">
+      <div class="page-header-copy">
+        <h1 class="page-title">学习决策中心</h1>
+        <p class="page-subtitle">先处理到期复习、待校对资料和低质量内容，再进入完整知识树。</p>
+      </div>
+      <div class="header-actions">
+        <button class="button primary" type="button" data-action="review">${icon("calendar-check")}开始今日复习</button>
+        <button class="button" type="button" data-action="import">${icon("plus")}导入资料</button>
+      </div>
+    </header>
+    <section class="metric-strip" aria-label="学习决策指标">
+      <button class="metric metric-action" type="button" data-action="review">
+        <div class="metric-label">${icon("calendar-check", 12)} 今日待复习</div>
+        <div class="metric-value">${due}</div>
+        <div class="metric-foot">按记忆风险排序</div>
+      </button>
+      <button class="metric metric-action" type="button" data-action="open-inbox">
+        <div class="metric-label">${icon("inbox", 12)} 待整理资料</div>
+        <div class="metric-value">${previews.length}</div>
+        <div class="metric-foot">含 ${reviewCandidates} 条待修正候选</div>
+      </button>
+      <button class="metric metric-action" type="button" data-action="open-inbox">
+        <div class="metric-label">${icon("file-text", 12)} OCR 待校对</div>
+        <div class="metric-value">${ocrPages}</div>
+        <div class="metric-foot">未提供置信度时强制校对</div>
+      </button>
+      <button class="metric metric-action" type="button" data-action="scan-gaps">
+        <div class="metric-label">${icon("alert-circle", 12)} 结构缺口</div>
+        <div class="metric-value">${state.data.nodes.filter((item) => item.gap).length}</div>
+        <div class="metric-foot">查看扫描依据</div>
+      </button>
+    </section>
+    <div class="section-bar">
+      <div><h2>知识分支</h2><p>进入一个分支继续学习或整理</p></div>
+      <button class="button" type="button" data-action="show-all-knowledge">查看全部知识点</button>
+    </div>
+    <div class="card-grid">${children || `<p class="source-excerpt">还没有子节点。</p>`}</div>
+    <div class="section-bar">
+      <div><h2>最近变更</h2><p>只展示最近 5 条本地操作</p></div>
+    </div>
+    <div class="source-list">
+      ${recent.length ? recent.map((operation) => `<article class="source-card"><div><p class="source-excerpt">${escapeHtml(operation)}</p></div></article>`).join("") : `<p class="source-excerpt">还没有变更记录。</p>`}
+    </div>
+  `;
+}
+
 function renderKnowledgeCards(knowledge) {
   if (!knowledge.length) {
     return renderEmptyState({
@@ -648,6 +845,7 @@ function renderKnowledgeCards(knowledge) {
     .map((kp) => {
       const type = typeMeta(kp.kpType);
       const source = sourceForKnowledge(kp);
+      const linkedSources = sourcesForKnowledge(kp);
       const status = statusLabel(kp.status);
       return `
         <button class="knowledge-card ${kp.status}" type="button" data-action="open-kp" data-kp-id="${escapeHtml(kp.id)}">
@@ -661,7 +859,7 @@ function renderKnowledgeCards(knowledge) {
           <p class="card-definition">${escapeHtml(kp.definition)}</p>
           <div class="card-footer">
             ${icon("link", 12)}
-            <span>${escapeHtml(source?.title || "本地知识")}</span>
+            <span>${linkedSources.length > 1 ? `${linkedSources.length} 个来源 · ` : ""}${escapeHtml(source?.title || "本地知识")}</span>
             <span class="dot-separator"></span>
             <span>${escapeHtml(nodeById(kp.nodeId)?.title || "未挂载")}</span>
             <span class="dot-separator"></span>
@@ -723,7 +921,7 @@ function renderInbox() {
     <section class="drop-zone" data-action="import">
       <div class="drop-zone-icon">${icon("upload-cloud", 22)}</div>
       <h2>拖拽文件，或点击选择</h2>
-      <p>HTML · Markdown · PDF · DOCX　单文件 ≤ 30 MB</p>
+      <p>HTML · Markdown · PDF · DOCX · PNG · JPG · WebP　单文件 ≤ 30 MB</p>
       <button class="button" type="button" data-action="import">${icon("file-text")}选择文件</button>
     </section>
     <div class="section-bar">
@@ -761,14 +959,76 @@ function renderPreviewCard(preview) {
           <h3>${escapeHtml(preview.title)}</h3>
           <p>${escapeHtml(preview.format)} · ${preview.blockCount} 块 · ${preview.charCount.toLocaleString()} 字符 · ${preview.candidates.length} 个候选</p>
         </div>
-        <span class="chip success">置信度 ${preview.confidence}%</span>
+        <span class="chip ${Number(preview.confidence) > 0 ? "success" : ""}">${confidenceText(preview.confidence)}</span>
       </div>
+      ${preview.parseStatus === "reviewing_ocr" || preview.ocrPages?.length
+        ? `<div class="ocr-inline-status">OCR · ${preview.ocrPages?.length || 0} 页 · ${preview.ocrBlocks?.filter((block) => block.needsReview).length || 0} 个文本块待校对</div>`
+        : ""}
       <p class="source-excerpt">${escapeHtml(preview.excerpt)}</p>
       <div class="preview-actions">
         <button class="button primary" type="button" data-action="open-preview" data-preview-id="${escapeHtml(preview.id)}">查看并入库</button>
         <button class="button ghost" type="button" data-action="remove-preview" data-preview-id="${escapeHtml(preview.id)}">移除</button>
       </div>
     </article>
+  `;
+}
+
+function renderOcrReview(preview) {
+  if (!preview.ocrPages?.length) return "";
+  const pages = preview.ocrPages
+    .map((page) => {
+      const blocks = (preview.ocrBlocks || []).filter(
+        (block) => Number(block.pageNumber) === Number(page.pageNumber),
+      );
+      const pending = blocks.filter((block) => block.needsReview && !block.manuallyVerified).length;
+      const imageSrc = page.previewAssetPath && window.__TAURI__?.core?.convertFileSrc
+        ? window.__TAURI__.core.convertFileSrc(page.previewAssetPath)
+        : "";
+      return `
+        <details class="ocr-page" ${pending ? "open" : ""}>
+          <summary>
+            <strong>第 ${page.pageNumber} 页</strong>
+            <span>${pending ? `${pending} 块待校对` : "已校对"}</span>
+            <span>${confidenceText(page.confidence, "OCR ")}</span>
+          </summary>
+          <div class="ocr-page-body">
+            ${imageSrc ? `<img class="ocr-page-image" src="${escapeHtml(imageSrc)}" alt="第 ${page.pageNumber} 页 OCR 原图">` : ""}
+            <div class="ocr-block-list">
+              ${blocks.map((block) => `
+                <div class="ocr-block ${block.needsReview ? "needs-review" : ""}">
+                  <div class="ocr-block-meta">
+                    <span>${escapeHtml(block.blockType || "paragraph")} · 顺序 ${block.readingOrder + 1}</span>
+                    <span>${block.needsReview ? "需要校对" : "已校对"}</span>
+                    ${block.bbox ? `<span>区域 ${Math.round(block.bbox.x)},${Math.round(block.bbox.y)}</span>` : ""}
+                  </div>
+                  <textarea data-ocr-block-id="${escapeHtml(block.id)}" data-preview-id="${escapeHtml(preview.id)}">${escapeHtml(block.text)}</textarea>
+                  <div class="ocr-block-actions">
+                    <button class="button compact" type="button" data-action="save-ocr-block"
+                      data-preview-id="${escapeHtml(preview.id)}" data-block-id="${escapeHtml(block.id)}">保存并校对</button>
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+          </div>
+          <button class="button compact" type="button" data-action="verify-ocr-page"
+            data-preview-id="${escapeHtml(preview.id)}" data-page-number="${page.pageNumber}">
+            ${pending ? "整页标记已校对" : "撤销整页校对"}
+          </button>
+        </details>
+      `;
+    })
+    .join("");
+  return `
+    <section class="ocr-review-panel">
+      <div class="section-bar" style="margin-top:0">
+        <div>
+          <h2>OCR 校对</h2>
+          <p>Windows OCR 未提供置信度；低置信度按“需要校对”处理，不伪造百分比。</p>
+        </div>
+        <button class="button compact" type="button" data-action="retry-ocr" data-preview-id="${escapeHtml(preview.id)}">重新识别整份资料</button>
+      </div>
+      ${pages}
+    </section>
   `;
 }
 
@@ -954,8 +1214,10 @@ function renderAgentMessages() {
   agentMessages.scrollTop = agentMessages.scrollHeight;
 }
 
-function renderSearch() {
-  const query = normalize(searchInput.value.trim());
+async function renderSearch() {
+  const rawQuery = searchInput.value.trim();
+  const query = normalize(rawQuery);
+  const sequence = ++state.searchSequence;
   if (!query || !state.data) {
     searchResults.hidden = true;
     searchResults.innerHTML = "";
@@ -964,12 +1226,28 @@ function renderSearch() {
   const nodes = state.data.nodes
     .filter((node) => normalize(node.title).includes(query))
     .slice(0, 5);
-  const knowledge = state.data.knowledgePoints
-    .filter((kp) => {
-      const haystack = [kp.canonicalName, kp.definition, ...(kp.tags || []), ...(kp.aliases || [])].join(" ");
-      return normalize(haystack).includes(query);
-    })
-    .slice(0, 7);
+  let knowledge = [];
+  try {
+    const result = await invoke("search_knowledge", { query: rawQuery });
+    if (sequence !== state.searchSequence || searchInput.value.trim() !== rawQuery) return;
+    knowledge = result.hits
+      .map((hit) => kpById(hit.kpId))
+      .filter(Boolean)
+      .slice(0, 7);
+  } catch (error) {
+    if (sequence !== state.searchSequence) return;
+    knowledge = state.data.knowledgePoints
+      .filter((kp) => {
+        const haystack = [
+          kp.canonicalName,
+          kp.definition,
+          ...(kp.tags || []),
+          ...(kp.aliases || []),
+        ].join(" ");
+        return normalize(haystack).includes(query);
+      })
+      .slice(0, 7);
+  }
   const sources = state.data.sources
     .filter((source) => normalize(`${source.title} ${source.author} ${source.excerpt}`).includes(query))
     .slice(0, 3);
@@ -1030,7 +1308,10 @@ function handleDelegatedClick(event) {
   const filterElement = event.target.closest("[data-tree-filter]");
   const promptElement = event.target.closest("[data-prompt]");
 
-  if (!event.target.closest(".search-area")) searchResults.hidden = true;
+  if (!event.target.closest(".search-area")) {
+    state.searchSequence += 1;
+    searchResults.hidden = true;
+  }
   if (promptElement) {
     agentInput.value = promptElement.dataset.prompt;
     document.getElementById("agentForm").requestSubmit();
@@ -1076,6 +1357,20 @@ function handleDelegatedClick(event) {
     openNativeImport();
     return;
   }
+  if (action === "open-inbox") {
+    showView("inbox");
+    return;
+  }
+  if (action === "review") {
+    showView("review");
+    return;
+  }
+  if (action === "show-all-knowledge") {
+    state.rootShowAll = true;
+    renderKnowledge();
+    document.getElementById("contentPane").scrollTop = 0;
+    return;
+  }
   if (action === "create-kp") {
     openCreateKnowledgePoint();
     return;
@@ -1086,6 +1381,68 @@ function handleDelegatedClick(event) {
   }
   if (action === "open-kp" || action === "search-kp") {
     openKnowledgeDetail(actionElement.dataset.kpId);
+    return;
+  }
+  if (action === "edit-candidate") {
+    openCandidateEditor(
+      actionElement.dataset.previewId,
+      actionElement.dataset.candidateId,
+    );
+    return;
+  }
+  if (action === "save-candidate") {
+    void saveCandidateEditor();
+    return;
+  }
+  if (action === "save-ocr-block") {
+    void saveOcrBlock(
+      actionElement.dataset.previewId,
+      actionElement.dataset.blockId,
+    );
+    return;
+  }
+  if (action === "verify-ocr-page") {
+    void verifyOcrPage(
+      actionElement.dataset.previewId,
+      Number(actionElement.dataset.pageNumber),
+      actionElement.textContent.includes("撤销") ? false : true,
+    );
+    return;
+  }
+  if (action === "retry-ocr") {
+    void retryOcr(actionElement.dataset.previewId);
+    return;
+  }
+  if (action === "edit-kp" || action === "mark-kp-invalid") {
+    openKnowledgeEditor(actionElement.dataset.kpId, action === "mark-kp-invalid");
+    return;
+  }
+  if (action === "save-kp-edit") {
+    void saveKnowledgeEditor();
+    return;
+  }
+  if (action === "split-kp") {
+    openSplitKnowledgePoint(actionElement.dataset.kpId);
+    return;
+  }
+  if (action === "add-split-part") {
+    addSplitPart();
+    return;
+  }
+  if (action === "save-split-kp") {
+    void saveSplitKnowledgePoint();
+    return;
+  }
+  if (action === "merge-kp") {
+    openMergeKnowledgePoint(actionElement.dataset.kpId);
+    return;
+  }
+  if (action === "save-merge-kp") {
+    void saveMergeKnowledgePoint();
+    return;
+  }
+  if (action === "restore-kp-revision") {
+    void restoreKnowledgeRevision(actionElement.dataset.revisionId);
     return;
   }
   if (action === "open-node") {
@@ -1133,6 +1490,50 @@ function handleDelegatedClick(event) {
   }
   if (action === "llm-settings") {
     void openLlmSettings();
+    return;
+  }
+  if (action === "style-settings-open") {
+    void openResponseStyleQuiz(true).catch((error) =>
+      showToast(formatError(error), "error"),
+    );
+    return;
+  }
+  if (action === "style-answer") {
+    selectStyleAnswer(actionElement.dataset.optionId);
+    return;
+  }
+  if (action === "style-back") {
+    previousStyleQuestion();
+    return;
+  }
+  if (action === "style-next") {
+    nextStyleQuestion();
+    return;
+  }
+  if (action === "style-skip") {
+    skipResponseStyleQuiz();
+    return;
+  }
+  if (action === "style-restart") {
+    void openResponseStyleQuiz(state.styleQuiz.returnToSettings).catch((error) =>
+      showToast(formatError(error), "error"),
+    );
+    return;
+  }
+  if (action === "style-finish") {
+    closeResponseStyleQuiz();
+    return;
+  }
+  if (action === "style-manual-save") {
+    void saveManualResponseStyle();
+    return;
+  }
+  if (action === "storage-recovery") {
+    openStorageRecovery();
+    return;
+  }
+  if (action === "restore-storage-backup") {
+    void restoreStorageBackup();
     return;
   }
   if (action === "save-llm") {
@@ -1261,7 +1662,7 @@ function handleDelegatedClick(event) {
     return;
   }
   if (action === "status") {
-    openStatus();
+    void refreshStorageStatus().then(openStatus);
     return;
   }
   if (action === "close-modal") {
@@ -1283,6 +1684,14 @@ function handleDelegatedClick(event) {
   }
   if (action === "open-reset") {
     openResetConfirmation();
+    return;
+  }
+  if (action === "open-undo") {
+    openUndoConfirmation();
+    return;
+  }
+  if (action === "undo-last-change") {
+    void undoLastChange();
     return;
   }
   if (action === "reset-data") {
@@ -1312,6 +1721,24 @@ function handleDelegatedChange(event) {
 }
 
 function handleKeydown(event) {
+  const styleQuizOpen = Boolean(modalRoot.querySelector("[data-style-quiz='1']"));
+  const tag = document.activeElement?.tagName;
+  if (
+    styleQuizOpen &&
+    !state.styleQuiz.result &&
+    tag !== "INPUT" &&
+    tag !== "TEXTAREA" &&
+    tag !== "SELECT" &&
+    (event.key === "1" || event.key === "2")
+  ) {
+    const question = state.responseStyleQuestionnaire?.questions?.[state.styleQuiz.index];
+    const option = question?.options?.[Number(event.key) - 1];
+    if (option) {
+      event.preventDefault();
+      selectStyleAnswer(option.id);
+    }
+    return;
+  }
   if (event.key === "Escape") {
     if (modalRoot.innerHTML) closeModal();
     searchResults.hidden = true;
@@ -1322,7 +1749,6 @@ function handleKeydown(event) {
     searchInput.select();
   }
   if (state.view === "review" && !modalRoot.innerHTML && event.code === "Space") {
-    const tag = document.activeElement?.tagName;
     if (tag !== "INPUT" && tag !== "TEXTAREA") {
       event.preventDefault();
       if (state.showReviewAnswer) {
@@ -1617,11 +2043,14 @@ async function scanGaps() {
               <span class="chip ${finding.severity === "high" ? "warn" : ""}">${finding.severity === "high" ? "高优先级" : "待补充"}</span>
             </div>
             <p>${escapeHtml(finding.reason)}</p>
+            <p class="source-excerpt">影响：${escapeHtml(finding.impact || "")}</p>
+            ${finding.evidence?.length ? `<div class="gap-related">依据：${finding.evidence.map(escapeHtml).join("；")}</div>` : ""}
             ${
               finding.relatedSources.length
                 ? `<div class="gap-related">本地可用来源：${finding.relatedSources.map(escapeHtml).join("、")}</div>`
                 : ""
             }
+            <div class="gap-related">下一步：${escapeHtml(finding.nextStep || "补充知识与来源")}</div>
             <div class="preview-actions" style="padding-left:0">
               <button class="button" type="button" data-action="gap-open-node" data-node-id="${escapeHtml(finding.nodeId)}">打开节点</button>
             </div>
@@ -1645,7 +2074,7 @@ async function scanGaps() {
                 ? `<div class="gap-list">${items}</div>`
                 : renderEmptyState({
                     title: "没有发现明显缺口",
-                    description: "所有叶子节点都已挂载知识点，也没有显式缺失标记。",
+                    description: `已扫描 ${report.scannedNodes} 个节点，检查${report.rules?.join("、") || "显式缺口和空叶子"}；叶子覆盖率 ${report.coveragePercent}%。`,
                     action: "close-modal",
                     actionLabel: "关闭",
                   })
@@ -1727,6 +2156,7 @@ async function downloadExport(format) {
 
 function showView(view) {
   state.view = view;
+  if (view === "knowledge") state.rootShowAll = false;
   state.showReviewAnswer = false;
   state.contentTab = "knowledge";
   searchResults.hidden = true;
@@ -1738,6 +2168,7 @@ function selectNode(nodeId) {
   if (!nodeById(nodeId)) return;
   state.selectedNodeId = nodeId;
   state.view = "knowledge";
+  state.rootShowAll = false;
   state.contentTab = "knowledge";
   ancestorsOf(nodeId).forEach((node) => state.expanded.add(node.id));
   searchResults.hidden = true;
@@ -1923,7 +2354,7 @@ function openPreview(previewId) {
         `<option value="${escapeHtml(node.id)}" ${node.id === state.selectedNodeId ? "selected" : ""}>${"　".repeat(Math.max(0, node.depth - 1))}${escapeHtml(node.title)}</option>`,
     )
     .join("");
-  const modelOptions = state.workbuddyModels.length
+  const modelOptions = state.workbuddy.connected && state.workbuddyModels.length
     ? state.workbuddyModels
         .map(
           (model) =>
@@ -1934,13 +2365,20 @@ function openPreview(previewId) {
             }</option>`,
         )
         .join("")
-    : `<option value="">${state.workbuddy.connected ? "正在读取可用模型…" : "请先登录 WorkBuddy"}</option>`;
-  const analysisPanel = state.workbuddy.connected
+    : state.llm.configured
+      ? `<option value="${escapeHtml(state.llm.model)}">兼容 API · ${escapeHtml(state.llm.model)}</option>`
+      : `<option value="">${state.workbuddy.connected ? "正在读取可用模型…" : "请先配置模型"}</option>`;
+  const verifiedCount = preview.candidates.filter(
+    candidateReady,
+  ).length;
+  const reviewCount = preview.candidates.length - verifiedCount;
+  const modelReady = state.modelHealth?.status === "ready";
+  const analysisPanel = modelReady
     ? `<div class="workbuddy-analysis-panel">
         <div class="section-bar" style="margin-top:0">
           <div>
-            <h2>WorkBuddy 模型分析</h2>
-            <p>首次打开会自动识别知识点；调用会使用你的 WorkBuddy 账号额度，并按上游倍率计费。</p>
+            <h2>模型识别与资料分析</h2>
+            <p>首次打开会自动提取知识点；WorkBuddy 调用会使用账号额度，兼容 API 会使用你的模型额度。</p>
           </div>
         </div>
         <div class="workbuddy-analysis-controls">
@@ -1950,14 +2388,14 @@ function openPreview(previewId) {
           </div>
           <button class="button" type="button" data-action="extract-workbuddy-knowledge"
             data-preview-id="${escapeHtml(preview.id)}">${icon("refresh")}重新识别知识点</button>
-          <button class="button primary" type="button" data-action="analyze-workbuddy-material"
-            data-preview-id="${escapeHtml(preview.id)}">${icon("sparkles")}开始分析资料</button>
+          ${modelReady && state.workbuddy.connected ? `<button class="button primary" type="button" data-action="analyze-workbuddy-material"
+            data-preview-id="${escapeHtml(preview.id)}">${icon("sparkles")}分析资料</button>` : ""}
         </div>
         <label class="workbuddy-auto-extract">
           <input type="checkbox" data-auto-workbuddy-extract
             data-preview-id="${escapeHtml(preview.id)}"
             ${localStorage.getItem("sc.workbuddyAutoExtract") === "0" ? "" : "checked"}>
-          上传到这里后自动用所选模型识别知识点（会产生 WorkBuddy 账号额度消耗）
+          上传到这里后自动用所选模型识别知识点（会产生模型额度消耗）
         </label>
         <p id="workbuddyExtractionStatus" class="source-excerpt">${escapeHtml(
           state.workbuddyExtractionBusy ? "正在识别知识点…" : "模型只生成候选知识点，不会擅自修改知识树。",
@@ -1981,7 +2419,7 @@ function openPreview(previewId) {
       </div>`
     : `<div class="gap-banner">
         <span>${icon("alert-circle")}</span>
-        <div><strong>WorkBuddy 账号尚未连接</strong><p>登录后即可选择模型分析已上传资料。</p></div>
+        <div><strong>${escapeHtml(modelHealthLabel())}</strong><p>${escapeHtml(formatError(state.modelHealth?.errorMessage || "连接 WorkBuddy 或配置兼容 API 后，可对资料进行语义知识点提取。"))}</p></div>
       </div>`;
   modalRoot.innerHTML = `
     <div class="modal-backdrop">
@@ -1996,7 +2434,7 @@ function openPreview(previewId) {
         <div class="modal-body">
           <div class="preview-meta">
             <span class="chip">${escapeHtml(preview.format)}</span>
-            <span class="chip success">置信度 ${preview.confidence}%</span>
+            <span class="chip ${Number(preview.confidence) > 0 ? "success" : ""}">${confidenceText(preview.confidence)}</span>
             <span class="chip">${preview.blockCount} 个正文块</span>
             <span class="chip">${preview.charCount.toLocaleString()} 字符</span>
             <span class="chip">${escapeHtml(preview.language)}</span>
@@ -2004,6 +2442,7 @@ function openPreview(previewId) {
           <div class="block-preview">
             ${preview.blocks.map((block) => `<p>${escapeHtml(truncate(block, 220))}</p>`).join("")}
           </div>
+          ${renderOcrReview(preview)}
           ${
             preview.warnings.length
               ? `<div class="gap-banner"><span>${icon("alert-circle")}</span><div><strong>解析提示</strong><p>${preview.warnings.map(escapeHtml).join(" · ")}</p></div></div>`
@@ -2012,7 +2451,7 @@ function openPreview(previewId) {
           <div class="section-bar" style="margin-top:0">
             <div>
               <h2>候选知识点</h2>
-              <p>${preview.candidates.length} 条本地规则抽取结果，可逐条选择</p>
+              <p>${verifiedCount} 条高质量 · ${reviewCount} 条待修正或低质量 · 仅高质量候选默认勾选</p>
             </div>
           </div>
           <div class="candidate-list">
@@ -2020,18 +2459,28 @@ function openPreview(previewId) {
               preview.candidates.length
                 ? preview.candidates
                     .map(
-                      (candidate) => `
-                        <label class="candidate-item">
-                          <input type="checkbox" name="candidate" value="${escapeHtml(candidate.id)}" checked>
+                      (candidate) => {
+                        const quality = candidateQualityMeta(candidate);
+                        return `
+                        <div class="candidate-item ${candidateReady(candidate) ? "" : "draft"}">
+                          <input type="checkbox" name="candidate" value="${escapeHtml(candidate.id)}" ${candidateReady(candidate) ? "checked" : ""}>
                           <span>
-                            <strong>${typeMeta(candidate.kpType).label} · ${escapeHtml(candidate.canonicalName)}</strong>
+                            <span class="candidate-heading">
+                              <strong>${typeMeta(candidate.kpType).label} · ${escapeHtml(candidate.canonicalName)}</strong>
+                              <em class="candidate-quality ${candidateReady(candidate) ? "" : quality.className}">${quality.label} · ${Number(candidate.qualityScore ?? candidate.confidence ?? 0)} 分</em>
+                            </span>
                             <p>${escapeHtml(candidate.definition)}</p>
+                            <small>依据：${escapeHtml(truncate(candidate.quote, 180))}</small>
+                            ${candidate.validationIssues?.length ? `<small class="candidate-issues">需处理：${candidate.validationIssues.map(escapeHtml).join("；")}</small>` : ""}
+                            <button class="button compact" type="button" data-action="edit-candidate"
+                              data-preview-id="${escapeHtml(preview.id)}" data-candidate-id="${escapeHtml(candidate.id)}">编辑候选</button>
                           </span>
-                        </label>
-                      `,
+                        </div>
+                      `;
+                      },
                     )
                     .join("")
-                : `<div class="tree-empty">未识别出候选知识点。来源仍可单独入库，供以后重新整理。</div>`
+                : `<div class="tree-empty">未发现足够可信的候选知识点。来源仍可单独入库；建议配置模型后重新提取，系统不会用文章标题伪造知识点。</div>`
             }
           </div>
           ${analysisPanel}
@@ -2047,12 +2496,155 @@ function openPreview(previewId) {
       </section>
     </div>
   `;
-  if (state.workbuddy.connected) {
+  if (modelReady) {
     if (!state.workbuddyModels.length) {
-      void loadWorkBuddyModels(preview.id);
+      if (state.workbuddy.connected) void loadWorkBuddyModels(preview.id);
+      else void maybeAutoExtractKnowledge(preview.id);
     } else {
       void maybeAutoExtractKnowledge(preview.id);
     }
+  }
+}
+
+function openCandidateEditor(previewId, candidateId) {
+  const preview = state.data.previews.find((item) => item.id === previewId);
+  const candidate = preview?.candidates.find((item) => item.id === candidateId);
+  if (!preview || !candidate) return;
+  const tags = (candidate.signals || []).filter(
+    (signal) => !["WorkBuddy", "OpenAICompatible", "rule", "manual-edit"].includes(signal),
+  );
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop">
+      <section class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="candidateEditTitle">
+        <header class="modal-head">
+          <div>
+            <h2 id="candidateEditTitle">编辑候选知识点</h2>
+            <p>保存后会重新执行质量校验；未通过的内容不会自动勾选。</p>
+          </div>
+          <button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
+        </header>
+        <div class="modal-body">
+          <div class="form-field">
+            <label for="candidateEditName">名称</label>
+            <input id="candidateEditName" type="text" maxlength="200" value="${escapeHtml(candidate.canonicalName)}">
+          </div>
+          <div class="detail-grid">
+            <div class="form-field">
+              <label for="candidateEditType">类型</label>
+              <select id="candidateEditType">
+                ${["Concept", "Method", "Case", "Tool"].map((type) => `<option value="${type}" ${candidate.kpType === type ? "selected" : ""}>${typeMeta(type).label}</option>`).join("")}
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="candidateEditDifficulty">难度</label>
+              <select id="candidateEditDifficulty">
+                ${[1, 2, 3, 4, 5].map((value) => `<option value="${value}" ${Number(candidate.difficulty) === value ? "selected" : ""}>${difficultyLabel(value)}</option>`).join("")}
+              </select>
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="candidateEditDefinition">独立定义</label>
+            <textarea id="candidateEditDefinition" rows="5">${escapeHtml(candidate.definition)}</textarea>
+          </div>
+          <div class="form-field">
+            <label for="candidateEditQuote">原文依据</label>
+            <textarea id="candidateEditQuote" rows="4">${escapeHtml(candidate.quote)}</textarea>
+          </div>
+          <div class="form-field">
+            <label for="candidateEditTags">标签（逗号分隔）</label>
+            <input id="candidateEditTags" type="text" value="${escapeHtml(tags.join(", "))}">
+          </div>
+        </div>
+        <footer class="modal-actions">
+          <button class="button" type="button" data-action="close-modal">取消</button>
+          <button class="button primary" type="button" data-action="save-candidate"
+            data-preview-id="${escapeHtml(previewId)}" data-candidate-id="${escapeHtml(candidateId)}">保存并重新校验</button>
+        </footer>
+      </section>
+    </div>
+  `;
+}
+
+async function saveCandidateEditor() {
+  const button = modalRoot.querySelector("[data-action='save-candidate']");
+  const previewId = button?.dataset.previewId || "";
+  const candidateId = button?.dataset.candidateId || "";
+  if (button) button.disabled = true;
+  try {
+    state.data = await invoke("update_preview_candidate", {
+      request: {
+        previewId,
+        candidateId,
+        canonicalName: document.getElementById("candidateEditName")?.value.trim() || "",
+        definition: document.getElementById("candidateEditDefinition")?.value.trim() || "",
+        kpType: document.getElementById("candidateEditType")?.value || "Concept",
+        difficulty: Number(document.getElementById("candidateEditDifficulty")?.value || 2),
+        quote: document.getElementById("candidateEditQuote")?.value.trim() || "",
+        tags: (document.getElementById("candidateEditTags")?.value || "")
+          .split(/[,，]/)
+          .map((value) => value.trim())
+          .filter(Boolean),
+        aliases: [],
+      },
+    });
+    state.selectedNodeId = state.data.selectedNodeId;
+    renderAll();
+    openPreview(previewId);
+    showToast("候选已保存并重新校验", "success");
+  } catch (error) {
+    if (button) button.disabled = false;
+    showToast(formatError(error), "error");
+  }
+}
+
+async function saveOcrBlock(previewId, blockId) {
+  const input = modalRoot.querySelector(
+    `textarea[data-preview-id="${CSS.escape(previewId)}"][data-ocr-block-id="${CSS.escape(blockId)}"]`,
+  );
+  try {
+    state.data = await invoke("update_ocr_block", {
+      request: {
+        previewId,
+        blockId,
+        text: input?.value.trim() || "",
+        verified: true,
+      },
+    });
+    state.selectedNodeId = state.data.selectedNodeId;
+    renderAll();
+    openPreview(previewId);
+    showToast("OCR 文本已保存并标记为已校对", "success");
+  } catch (error) {
+    showToast(formatError(error), "error");
+  }
+}
+
+async function verifyOcrPage(previewId, pageNumber, verified) {
+  try {
+    state.data = await invoke("verify_ocr_page", {
+      request: { previewId, pageNumber, verified },
+    });
+    state.selectedNodeId = state.data.selectedNodeId;
+    renderAll();
+    openPreview(previewId);
+    showToast(verified ? "本页 OCR 已标记为已校对" : "本页已恢复待校对", "success");
+  } catch (error) {
+    showToast(formatError(error), "error");
+  }
+}
+
+async function retryOcr(previewId) {
+  try {
+    showToast("正在重新执行本地 OCR，请稍候…");
+    state.data = await invoke("retry_preview_ocr", {
+      request: { previewId },
+    });
+    state.selectedNodeId = state.data.selectedNodeId;
+    renderAll();
+    openPreview(previewId);
+    showToast("OCR 已重新识别，请检查新的待校对结果", "success");
+  } catch (error) {
+    showToast(formatError(error), "error");
   }
 }
 
@@ -2103,6 +2695,7 @@ async function saveWorkBuddyGlobalModel(model, select) {
       request: { model },
     });
     localStorage.setItem("sc.workbuddyModel", model);
+    await refreshModelHealth();
     renderAll();
     showToast("系统 WorkBuddy 模型已更新", "success");
   } catch (error) {
@@ -2118,7 +2711,11 @@ async function maybeAutoExtractKnowledge(previewId) {
   if (localStorage.getItem("sc.workbuddyAutoExtract") === "0") return;
   const preview = state.data?.previews.find((item) => item.id === previewId);
   if (!preview) return;
-  if (preview.candidates.some((candidate) => candidate.signals?.includes("WorkBuddy"))) {
+  if (
+    preview.candidates.some(
+      (candidate) => candidate.origin === "workbuddy" || candidate.origin === "openai",
+    )
+  ) {
     return;
   }
   await extractPreviewKnowledge(previewId, true);
@@ -2244,7 +2841,22 @@ function openKnowledgeDetail(kpId) {
   if (!kp) return;
   const type = typeMeta(kp.kpType);
   const source = sourceForKnowledge(kp);
+  const linkedSources = sourcesForKnowledge(kp);
+  const sourceRows = linkedSources
+    .map((item) => {
+      const link = (state.data.kpSources || []).find(
+        (candidate) => candidate.kpId === kp.id && candidate.sourceId === item.id,
+      );
+      return `<button class="knowledge-source-row" type="button" data-action="open-source" data-source-id="${escapeHtml(item.id)}">
+        <span>${icon("link", 14)} ${escapeHtml(item.title)}</span>
+        <small>${escapeHtml(truncate(link?.quote || kp.quote, 140))}</small>
+      </button>`;
+    })
+    .join("");
   const node = nodeById(kp.nodeId);
+  const revisions = (state.data.knowledgeRevisions || [])
+    .filter((revision) => revision.knowledgeId === kp.id)
+    .sort((a, b) => Number(b.revisionNumber) - Number(a.revisionNumber));
   modalRoot.innerHTML = `
     <div class="modal-backdrop">
       <section class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
@@ -2262,20 +2874,300 @@ function openKnowledgeDetail(kpId) {
             <div class="metric-label">${icon("quote", 12)} 原文引用</div>
             <p>${escapeHtml(kp.quote)}</p>
           </blockquote>
+          ${linkedSources.length ? `<div class="knowledge-source-list"><div class="metric-label">${icon("link", 12)} ${linkedSources.length} 个可追溯来源</div>${sourceRows}</div>` : ""}
           <div class="detail-grid">
             <div class="detail-cell"><span>来源</span><strong>${escapeHtml(source?.title || "本地知识")}</strong></div>
             <div class="detail-cell"><span>来源位置</span><strong>${escapeHtml(source?.location || "本地")}</strong></div>
+            <div class="detail-cell"><span>来源数量</span><strong>${linkedSources.length || 1}</strong></div>
             <div class="detail-cell"><span>别名</span><strong>${escapeHtml(kp.aliases?.join("、") || "无")}</strong></div>
             <div class="detail-cell"><span>标签</span><strong>${escapeHtml(kp.tags?.join("、") || "无")}</strong></div>
           </div>
+          <div class="section-bar" style="margin-top:16px">
+            <div><h2>修订历史</h2><p>共 ${revisions.length} 条</p></div>
+          </div>
+          <div class="revision-list">
+            ${revisions.length ? revisions.map((revision) => `
+              <div class="revision-item">
+                <strong>#${revision.revisionNumber} · ${escapeHtml(revision.operation)}</strong>
+                <small>${new Date(revision.createdAtMs).toLocaleString()} · ${escapeHtml(revision.reason || "未填写原因")}</small>
+                <div><button class="button compact" type="button" data-action="restore-kp-revision" data-revision-id="${escapeHtml(revision.id)}">恢复此版本</button></div>
+              </div>
+            `).join("") : `<p class="source-excerpt">暂无修订记录。</p>`}
+          </div>
         </div>
         <footer class="modal-actions">
+          <button class="button ghost" type="button" data-action="mark-kp-invalid" data-kp-id="${escapeHtml(kp.id)}" ${kp.status === "invalid" ? "disabled" : ""}>标记错误</button>
+          <button class="button ghost" type="button" data-action="merge-kp" data-kp-id="${escapeHtml(kp.id)}">合并</button>
+          <button class="button ghost" type="button" data-action="split-kp" data-kp-id="${escapeHtml(kp.id)}">拆分</button>
+          <button class="button" type="button" data-action="edit-kp" data-kp-id="${escapeHtml(kp.id)}">编辑知识点</button>
           <button class="button" type="button" data-action="close-modal">关闭</button>
           <button class="button primary" type="button" data-action="open-node" data-node-id="${escapeHtml(kp.nodeId)}">${icon("folder-tree")}查看所在节点</button>
         </footer>
       </section>
     </div>
   `;
+}
+
+function openKnowledgeEditor(kpId, markInvalid = false) {
+  const kp = kpById(kpId);
+  if (!kp) return;
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop">
+      <section class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="kpEditTitle">
+        <header class="modal-head">
+          <div>
+            <h2 id="kpEditTitle">编辑知识点</h2>
+            <p>保存后会创建一条修订记录，来源引用保持不变。</p>
+          </div>
+          <button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
+        </header>
+        <div class="modal-body">
+          <div class="form-field">
+            <label for="kpEditName">名称</label>
+            <input id="kpEditName" type="text" maxlength="200" value="${escapeHtml(kp.canonicalName)}">
+          </div>
+          <div class="detail-grid">
+            <div class="form-field">
+              <label for="kpEditType">类型</label>
+              <select id="kpEditType">
+                ${["Concept", "Method", "Case", "Tool"].map((type) => `<option value="${type}" ${kp.kpType === type ? "selected" : ""}>${typeMeta(type).label}</option>`).join("")}
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="kpEditDifficulty">难度</label>
+              <select id="kpEditDifficulty">
+                ${[1, 2, 3, 4, 5].map((value) => `<option value="${value}" ${Number(kp.difficulty) === value ? "selected" : ""}>${difficultyLabel(value)}</option>`).join("")}
+              </select>
+            </div>
+          </div>
+          <div class="form-field">
+            <label for="kpEditNode">挂载节点</label>
+            <select id="kpEditNode">
+              ${state.data.nodes.map((node) => `<option value="${escapeHtml(node.id)}" ${node.id === kp.nodeId ? "selected" : ""}>${"　".repeat(Math.max(0, node.depth - 1))}${escapeHtml(node.title)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="kpEditDefinition">定义</label>
+            <textarea id="kpEditDefinition" rows="6">${escapeHtml(kp.definition)}</textarea>
+          </div>
+          <div class="form-field">
+            <label for="kpEditQuote">原文依据</label>
+            <textarea id="kpEditQuote" rows="4">${escapeHtml(kp.quote)}</textarea>
+          </div>
+          <div class="form-field">
+            <label for="kpEditTags">标签（逗号分隔）</label>
+            <input id="kpEditTags" type="text" value="${escapeHtml((kp.tags || []).join(", "))}">
+          </div>
+          <div class="form-field">
+            <label for="kpEditAliases">别名（逗号分隔）</label>
+            <input id="kpEditAliases" type="text" value="${escapeHtml((kp.aliases || []).join(", "))}">
+          </div>
+          <div class="form-field">
+            <label for="kpEditReason">修订原因</label>
+            <input id="kpEditReason" type="text" maxlength="120" value="${markInvalid ? "标记为错误内容" : ""}" placeholder="可选">
+          </div>
+        </div>
+        <footer class="modal-actions">
+          <button class="button" type="button" data-action="close-modal">取消</button>
+          <button class="button primary" type="button" data-action="save-kp-edit"
+            data-kp-id="${escapeHtml(kpId)}" data-status="${markInvalid ? "invalid" : kp.status || "stable"}">保存修订</button>
+        </footer>
+      </section>
+    </div>
+  `;
+}
+
+async function saveKnowledgeEditor() {
+  const button = modalRoot.querySelector("[data-action='save-kp-edit']");
+  const kpId = button?.dataset.kpId || "";
+  const status = button?.dataset.status || "stable";
+  if (button) button.disabled = true;
+  const splitValues = (value) =>
+    value.split(/[,，]/).map((item) => item.trim()).filter(Boolean);
+  try {
+    state.data = await invoke("update_knowledge_point", {
+      request: {
+        kpId,
+        nodeId: document.getElementById("kpEditNode")?.value || "",
+        canonicalName: document.getElementById("kpEditName")?.value.trim() || "",
+        definition: document.getElementById("kpEditDefinition")?.value.trim() || "",
+        kpType: document.getElementById("kpEditType")?.value || "Concept",
+        difficulty: Number(document.getElementById("kpEditDifficulty")?.value || 2),
+        tags: splitValues(document.getElementById("kpEditTags")?.value || ""),
+        aliases: splitValues(document.getElementById("kpEditAliases")?.value || ""),
+        quote: document.getElementById("kpEditQuote")?.value.trim() || "",
+        status,
+        reason: document.getElementById("kpEditReason")?.value.trim() || "",
+      },
+    });
+    state.selectedNodeId = state.data.selectedNodeId;
+    renderAll();
+    openKnowledgeDetail(kpId);
+    showToast("知识点修订已保存", "success");
+  } catch (error) {
+    if (button) button.disabled = false;
+    showToast(formatError(error), "error");
+  }
+}
+
+async function restoreKnowledgeRevision(revisionId) {
+  try {
+    state.data = await invoke("restore_knowledge_revision", {
+      request: { revisionId },
+    });
+    state.selectedNodeId = state.data.selectedNodeId;
+    renderAll();
+    showToast("历史修订已恢复，并生成新的恢复记录", "success");
+  } catch (error) {
+    showToast(formatError(error), "error");
+  }
+}
+
+function splitPartMarkup(index, source = {}) {
+  return `
+    <fieldset class="split-part" data-split-index="${index}">
+      <legend>拆分结果 ${index + 1}</legend>
+      <div class="form-field">
+        <label>名称</label>
+        <input data-split-field="name" type="text" maxlength="200" value="${escapeHtml(source.canonicalName || "")}">
+      </div>
+      <div class="detail-grid">
+        <div class="form-field">
+          <label>类型</label>
+          <select data-split-field="type">
+            ${["Concept", "Method", "Case", "Tool"].map((type) => `<option value="${type}" ${(source.kpType || "Concept") === type ? "selected" : ""}>${typeMeta(type).label}</option>`).join("")}
+          </select>
+        </div>
+        <div class="form-field">
+          <label>难度</label>
+          <select data-split-field="difficulty">
+            ${[1, 2, 3, 4, 5].map((value) => `<option value="${value}" ${Number(source.difficulty || 2) === value ? "selected" : ""}>${difficultyLabel(value)}</option>`).join("")}
+          </select>
+        </div>
+      </div>
+      <div class="form-field"><label>独立定义</label><textarea data-split-field="definition" rows="3">${escapeHtml(source.definition || "")}</textarea></div>
+      <div class="form-field"><label>原文依据</label><textarea data-split-field="quote" rows="2">${escapeHtml(source.quote || "")}</textarea></div>
+      <div class="form-field"><label>标签（逗号分隔）</label><input data-split-field="tags" type="text" value="${escapeHtml((source.tags || []).join(", "))}"></div>
+    </fieldset>
+  `;
+}
+
+function openSplitKnowledgePoint(kpId) {
+  const kp = kpById(kpId);
+  if (!kp) return;
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop">
+      <section class="modal" role="dialog" aria-modal="true" aria-labelledby="splitTitle">
+        <header class="modal-head">
+          <div><h2 id="splitTitle">拆分知识点</h2><p>原卡将被 ${2} 个独立知识点替换；原复习历史不会复制。</p></div>
+          <button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
+        </header>
+        <div class="modal-body">
+          <div class="gap-banner"><span>${icon("alert-circle")}</span><div><strong>${escapeHtml(kp.canonicalName)}</strong><p>${escapeHtml(kp.definition)}</p></div></div>
+          <div id="splitParts">${splitPartMarkup(0, kp)}${splitPartMarkup(1, kp)}</div>
+          <button class="button compact" type="button" data-action="add-split-part">添加拆分项</button>
+        </div>
+        <footer class="modal-actions">
+          <button class="button" type="button" data-action="close-modal">取消</button>
+          <button class="button primary" type="button" data-action="save-split-kp"
+            data-kp-id="${escapeHtml(kp.id)}" data-node-id="${escapeHtml(kp.nodeId)}">确认拆分</button>
+        </footer>
+      </section>
+    </div>
+  `;
+}
+
+function addSplitPart() {
+  const root = document.getElementById("splitParts");
+  if (!root || root.querySelectorAll(".split-part").length >= 10) return;
+  root.insertAdjacentHTML("beforeend", splitPartMarkup(root.querySelectorAll(".split-part").length));
+}
+
+async function saveSplitKnowledgePoint() {
+  const button = modalRoot.querySelector("[data-action='save-split-kp']");
+  const kpId = button?.dataset.kpId || "";
+  const nodeId = button?.dataset.nodeId || "";
+  const splitValues = (value) => value.split(/[,，]/).map((item) => item.trim()).filter(Boolean);
+  const parts = [...modalRoot.querySelectorAll(".split-part")].map((part) => ({
+    canonicalName: part.querySelector("[data-split-field='name']")?.value.trim() || "",
+    definition: part.querySelector("[data-split-field='definition']")?.value.trim() || "",
+    kpType: part.querySelector("[data-split-field='type']")?.value || "Concept",
+    difficulty: Number(part.querySelector("[data-split-field='difficulty']")?.value || 2),
+    quote: part.querySelector("[data-split-field='quote']")?.value.trim() || "",
+    tags: splitValues(part.querySelector("[data-split-field='tags']")?.value || ""),
+    aliases: [],
+  })).filter((part) => part.canonicalName && part.definition && part.quote);
+  if (parts.length < 2) {
+    showToast("至少填写两个完整的拆分结果", "error");
+    return;
+  }
+  if (button) button.disabled = true;
+  try {
+    state.data = await invoke("split_knowledge_point", {
+      request: { kpId, nodeId, parts },
+    });
+    state.selectedNodeId = state.data.selectedNodeId;
+    closeModal();
+    renderAll();
+    showToast("知识点已拆分并建立新的复习卡", "success");
+  } catch (error) {
+    if (button) button.disabled = false;
+    showToast(formatError(error), "error");
+  }
+}
+
+function openMergeKnowledgePoint(kpId) {
+  const kp = kpById(kpId);
+  if (!kp) return;
+  const candidates = state.data.knowledgePoints.filter(
+    (item) => item.id !== kp.id && item.nodeId === kp.nodeId,
+  );
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop">
+      <section class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="mergeTitle">
+        <header class="modal-head">
+          <div><h2 id="mergeTitle">合并到「${escapeHtml(kp.canonicalName)}」</h2><p>被合并的知识点和其复习卡会被删除；来源引用会转挂到当前卡。</p></div>
+          <button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
+        </header>
+        <div class="modal-body">
+          ${candidates.length ? `<div class="candidate-list">${candidates.map((item) => `
+            <label class="candidate-item">
+              <input type="checkbox" data-merge-kp-id="${escapeHtml(item.id)}">
+              <span><strong>${escapeHtml(item.canonicalName)}</strong><p>${escapeHtml(item.definition)}</p><small>${escapeHtml(nodeById(item.nodeId)?.title || "未挂载")}</small></span>
+            </label>
+          `).join("")}</div>` : `<p class="source-excerpt">当前节点没有可合并的其他知识点。</p>`}
+        </div>
+        <footer class="modal-actions">
+          <button class="button" type="button" data-action="close-modal">取消</button>
+          <button class="button primary" type="button" data-action="save-merge-kp" data-kp-id="${escapeHtml(kp.id)}" ${candidates.length ? "" : "disabled"}>确认合并并删除所选卡</button>
+        </footer>
+      </section>
+    </div>
+  `;
+}
+
+async function saveMergeKnowledgePoint() {
+  const button = modalRoot.querySelector("[data-action='save-merge-kp']");
+  const sourceKpIds = [...modalRoot.querySelectorAll("[data-merge-kp-id]:checked")].map(
+    (input) => input.dataset.mergeKpId,
+  );
+  if (!sourceKpIds.length) {
+    showToast("请选择至少一个要合并的知识点", "error");
+    return;
+  }
+  if (button) button.disabled = true;
+  try {
+    state.data = await invoke("merge_knowledge_points", {
+      request: { targetKpId: button?.dataset.kpId || "", sourceKpIds },
+    });
+    state.selectedNodeId = state.data.selectedNodeId;
+    closeModal();
+    renderAll();
+    showToast("知识点已合并，来源与修订记录已保留", "success");
+  } catch (error) {
+    if (button) button.disabled = false;
+    showToast(formatError(error), "error");
+  }
 }
 
 function openSourceDetail(sourceId) {
@@ -2404,7 +3296,19 @@ function startExistingKnowledgeAnalysis() {
 }
 
 function openApplyConfirmation() {
-  const candidateCount = state.data.previews.reduce((sum, preview) => sum + preview.candidates.length, 0);
+  const verifiedPreviews = state.data.previews.filter((preview) =>
+      preview.candidates.some(candidateReady),
+  );
+  const candidateCount = verifiedPreviews.reduce(
+    (sum, preview) =>
+      sum + preview.candidates.filter(candidateReady).length,
+    0,
+  );
+  const draftCount = state.data.previews.reduce(
+    (sum, preview) =>
+      sum + preview.candidates.filter((candidate) => !candidateReady(candidate)).length,
+    0,
+  );
   const node = selectedNode();
   modalRoot.innerHTML = `
     <div class="modal-backdrop">
@@ -2412,7 +3316,7 @@ function openApplyConfirmation() {
         <header class="modal-head">
           <div>
             <h2 id="applyTitle">确认把收件箱整理到「${escapeHtml(node?.title || "")}」</h2>
-            <p>将写入 ${state.data.previews.length} 个来源与 ${candidateCount} 个候选知识点</p>
+            <p>将写入 ${verifiedPreviews.length} 个来源与 ${candidateCount} 个高质量知识点</p>
           </div>
           <button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
         </header>
@@ -2421,13 +3325,13 @@ function openApplyConfirmation() {
             <span>${icon("shield")}</span>
             <div>
               <strong>本次只做本地挂载</strong>
-              <p>不会调用云模型，也不会执行不可逆的知识点合并。所有写入都保留来源引用，可继续在知识树中检查。</p>
+              <p>不会调用云模型，也不会执行不可逆的知识点合并。${draftCount ? `另有 ${draftCount} 条待修正或低质量候选会继续留在收件箱，需逐条核对。` : "所有写入都保留来源引用，可继续在知识树中检查。"}</p>
             </div>
           </div>
         </div>
         <footer class="modal-actions">
           <button class="button ghost" type="button" data-action="close-modal">先不改</button>
-          <button class="button primary" type="button" data-action="commit-all">${icon("check")}批准并执行</button>
+          <button class="button primary" type="button" data-action="commit-all" ${candidateCount ? "" : "disabled"}>${icon("check")}批准并执行</button>
         </footer>
       </section>
     </div>
@@ -2479,12 +3383,320 @@ async function rateReview(rating) {
   }
 }
 
+async function maybeOpenStyleOnboarding() {
+  if (
+    !state.data ||
+    state.data.responseStyle?.completed ||
+    sessionStorage.getItem("sc.styleDeferred") === "1" ||
+    modalRoot.innerHTML
+  ) {
+    return;
+  }
+  try {
+    await openResponseStyleQuiz(false);
+  } catch (error) {
+    showToast(`对话风格问卷暂时无法加载：${formatError(error)}`, "error");
+  }
+}
+
+async function ensureResponseStyleQuestionnaire() {
+  if (!state.responseStyleQuestionnaire) {
+    state.responseStyleQuestionnaire = await invoke("response_style_questionnaire");
+  }
+  return state.responseStyleQuestionnaire;
+}
+
+async function openResponseStyleQuiz(returnToSettings = false) {
+  await ensureResponseStyleQuestionnaire();
+  state.styleQuiz = {
+    index: 0,
+    answers: {},
+    result: null,
+    returnToSettings,
+    saving: false,
+  };
+  renderResponseStyleQuiz();
+}
+
+function renderResponseStyleQuiz() {
+  const questionnaire = state.responseStyleQuestionnaire;
+  if (!questionnaire?.questions?.length) return;
+  const result = state.styleQuiz.result;
+  if (result) {
+    renderResponseStyleResult(result);
+    return;
+  }
+  const question = questionnaire.questions[state.styleQuiz.index];
+  const selected = state.styleQuiz.answers[question.id];
+  const progress = ((state.styleQuiz.index + 1) / questionnaire.questions.length) * 100;
+  const isLast = state.styleQuiz.index === questionnaire.questions.length - 1;
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop">
+      <section class="modal narrow style-modal" data-style-quiz="1" role="dialog" aria-modal="true" aria-labelledby="styleQuizTitle">
+        <header class="modal-head">
+          <div>
+            <p class="style-step-label">对话偏好 · ${state.styleQuiz.index + 1} / ${questionnaire.questions.length}</p>
+            <h2 id="styleQuizTitle">让回答更符合你的思考方式</h2>
+            <p>这不是心理诊断；它只决定回答的语气、结构和建议方式。</p>
+          </div>
+          <button class="icon-button" type="button" data-action="style-skip" aria-label="稍后设置">${icon("x")}</button>
+        </header>
+        <div class="style-progress" aria-label="问卷进度 ${Math.round(progress)}%">
+          <span style="--progress:${progress}%"></span>
+        </div>
+        <div class="modal-body">
+          <div class="style-question-meta">${escapeHtml(question.dimension)}</div>
+          <h3 class="style-question">${escapeHtml(question.prompt)}</h3>
+          <div class="style-choices" role="radiogroup" aria-labelledby="styleQuizTitle">
+            ${question.options
+              .map(
+                (option, index) => `
+                  <button class="style-choice ${selected === option.id ? "selected" : ""}"
+                    type="button" role="radio" aria-checked="${selected === option.id}"
+                    data-action="style-answer" data-option-id="${escapeHtml(option.id)}">
+                    <span class="style-choice-number">${index + 1}</span>
+                    <span>${escapeHtml(option.label)}</span>
+                    <span class="style-choice-check">${selected === option.id ? icon("check", 16) : ""}</span>
+                  </button>
+                `,
+              )
+              .join("")}
+          </div>
+          <p class="style-keyboard-hint">可按数字键 1 / 2 选择。随时可以稍后设置。</p>
+        </div>
+        <footer class="modal-actions style-quiz-actions">
+          <button class="button ghost" type="button" data-action="style-skip">稍后设置</button>
+          <div class="style-action-group">
+            <button class="button" type="button" data-action="style-back" ${state.styleQuiz.index === 0 ? "disabled" : ""}>上一题</button>
+            <button class="button primary" type="button" data-action="style-next" ${selected ? "" : "disabled"}>
+              ${isLast ? "保存并查看结果" : "下一题"}
+            </button>
+          </div>
+        </footer>
+      </section>
+    </div>
+  `;
+  window.setTimeout(
+    () =>
+      modalRoot
+        .querySelector(selected ? ".style-choice.selected" : ".style-choice")
+        ?.focus(),
+    0,
+  );
+}
+
+function selectStyleAnswer(optionId) {
+  const question = state.responseStyleQuestionnaire?.questions?.[state.styleQuiz.index];
+  if (!question || !question.options.some((option) => option.id === optionId)) return;
+  state.styleQuiz.answers[question.id] = optionId;
+  renderResponseStyleQuiz();
+}
+
+function previousStyleQuestion() {
+  if (state.styleQuiz.index === 0) return;
+  state.styleQuiz.index -= 1;
+  renderResponseStyleQuiz();
+}
+
+function nextStyleQuestion() {
+  const questionnaire = state.responseStyleQuestionnaire;
+  const question = questionnaire?.questions?.[state.styleQuiz.index];
+  if (!question || !state.styleQuiz.answers[question.id]) return;
+  if (state.styleQuiz.index < questionnaire.questions.length - 1) {
+    state.styleQuiz.index += 1;
+    renderResponseStyleQuiz();
+    return;
+  }
+  void saveResponseStyleAnswers();
+}
+
+async function saveResponseStyleAnswers() {
+  if (state.styleQuiz.saving) return;
+  const questionnaire = state.responseStyleQuestionnaire;
+  const answers = questionnaire.questions.map((question) => ({
+    questionId: question.id,
+    optionId: state.styleQuiz.answers[question.id],
+  }));
+  if (answers.some((answer) => !answer.optionId)) {
+    showToast("请先完成全部题目", "error");
+    return;
+  }
+  state.styleQuiz.saving = true;
+  const button = modalRoot.querySelector("[data-action='style-next']");
+  if (button) {
+    button.disabled = true;
+    button.textContent = "正在生成结果…";
+  }
+  try {
+    state.data = await invoke("save_response_style", { request: { answers, manualType: null } });
+    state.styleQuiz.result = state.data.responseStyle;
+    renderAll();
+    renderResponseStyleQuiz();
+  } catch (error) {
+    state.styleQuiz.saving = false;
+    const current = modalRoot.querySelector("[data-action='style-next']");
+    if (current) {
+      current.disabled = false;
+      current.textContent = "保存并查看结果";
+    }
+    showToast(formatError(error), "error");
+  }
+}
+
+function renderResponseStyleResult(profile) {
+  const scores = profile.scores || {};
+  const dimensions = [
+    ["energy", "表达与互动", "I", "E"],
+    ["information", "信息偏好", "N", "S"],
+    ["decisions", "建议方式", "F", "T"],
+    ["lifestyle", "推进节奏", "P", "J"],
+  ]
+    .map(([key, label, low, high]) => {
+      const score = Number(scores[key] || 0);
+      const pole = score >= 0 ? high : low;
+      return `<div class="style-score">
+        <span>${label}</span>
+        <strong>${pole}</strong>
+        <span class="style-score-scale"><i style="--score:${Math.abs(score) / 3}"></i></span>
+      </div>`;
+    })
+    .join("");
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop">
+      <section class="modal narrow style-modal" data-style-quiz="1" role="dialog" aria-modal="true" aria-labelledby="styleResultTitle">
+        <header class="modal-head">
+          <div>
+            <p class="style-step-label">问卷已完成</p>
+            <h2 id="styleResultTitle">你的默认对话风格</h2>
+            <p>结果用于调整表达方式，不改变事实核查、隐私与写入确认。</p>
+          </div>
+          <button class="icon-button" type="button" data-action="style-finish" aria-label="关闭">${icon("x")}</button>
+        </header>
+        <div class="modal-body" aria-live="polite">
+          <div class="style-result-card">
+            <span class="style-result-kicker">${escapeHtml(profile.group)}</span>
+            <div class="style-result-title">
+              <strong>${escapeHtml(profile.personalityType)}</strong>
+              <span>${escapeHtml(profile.name)}</span>
+            </div>
+            <p>${escapeHtml(styleTypeSummary(profile.personalityType))}</p>
+          </div>
+          <div class="style-scores">${dimensions}</div>
+          <div class="gap-banner style-policy">
+            <span>${icon("shield")}</span>
+            <div>
+              <strong>风格不会覆盖安全边界</strong>
+              <p>风险、不确定性、来源和需要确认的操作仍会明确说明。你可以在设置中随时重测或手动选择。</p>
+            </div>
+          </div>
+        </div>
+        <footer class="modal-actions">
+          <button class="button ghost" type="button" data-action="style-restart">重新测试</button>
+          <button class="button primary" type="button" data-action="style-finish">使用这个风格</button>
+        </footer>
+      </section>
+    </div>
+  `;
+  window.setTimeout(() => modalRoot.querySelector("[data-action='style-finish']")?.focus(), 0);
+}
+
+function styleTypeSummary(personalityType) {
+  return (
+    state.responseStyleQuestionnaire?.types?.find(
+      (type) => type.personalityType === personalityType,
+    )?.summary || "仅调整回答的语气、结构和建议方式。"
+  );
+}
+
+function skipResponseStyleQuiz() {
+  const returnToSettings = state.styleQuiz.returnToSettings;
+  sessionStorage.setItem("sc.styleDeferred", "1");
+  if (returnToSettings) void openLlmSettings();
+  else closeModal();
+}
+
+function closeResponseStyleQuiz() {
+  if (state.styleQuiz.returnToSettings) {
+    void openLlmSettings();
+  } else {
+    closeModal();
+    showToast(`对话风格已设为 ${state.data.responseStyle.personalityType}`, "success");
+  }
+}
+
+function renderResponseStyleSetting() {
+  const profile = state.data.responseStyle;
+  const types = state.responseStyleQuestionnaire?.types || [];
+  const groups = ["分析家", "守护者", "理想家", "探险家"];
+  const options = groups
+    .map((group) => {
+      const items = types
+        .filter((type) => type.group === group)
+        .map(
+          (type) =>
+            `<option value="${escapeHtml(type.personalityType)}" ${profile.personalityType === type.personalityType ? "selected" : ""}>${escapeHtml(type.personalityType)} · ${escapeHtml(type.name)}</option>`,
+        )
+        .join("");
+      return `<optgroup label="${escapeHtml(group)}">${items}</optgroup>`;
+    })
+    .join("");
+  return `
+    <div class="section-bar" style="margin-top:18px">
+      <div>
+        <h2>对话风格</h2>
+        <p>根据偏好调整语气、回答结构和建议方式；不会替代事实与安全判断。</p>
+      </div>
+    </div>
+    <div class="style-setting-card">
+      <div class="style-setting-copy">
+        <span class="style-setting-icon">${icon("bot", 20)}</span>
+        <div>
+          <strong>${profile.completed ? `${escapeHtml(profile.personalityType)} · ${escapeHtml(profile.name)}` : "尚未设置，当前使用中性表达"}</strong>
+          <p>${profile.completed ? `${escapeHtml(profile.group)} · ${profile.source === "manual" ? "手动选择" : "问卷结果"}` : "完成 12 道选择题，获得更贴近你的默认回答风格。"}</p>
+        </div>
+      </div>
+      <button class="button compact" type="button" data-action="style-settings-open">${profile.completed ? "重新测试" : "开始问卷"}</button>
+    </div>
+    <div class="style-manual-row">
+      <label for="responseStyleManual">直接选择类型</label>
+      <select id="responseStyleManual">${options}</select>
+      <button class="button compact" type="button" data-action="style-manual-save">保存选择</button>
+    </div>
+  `;
+}
+
+async function saveManualResponseStyle() {
+  const select = modalRoot.querySelector("#responseStyleManual");
+  const manualType = select?.value;
+  if (!manualType) return;
+  const button = modalRoot.querySelector("[data-action='style-manual-save']");
+  if (button) {
+    button.disabled = true;
+    button.textContent = "正在保存…";
+  }
+  try {
+    state.data = await invoke("save_response_style", {
+      request: { answers: [], manualType },
+    });
+    renderAll();
+    await openLlmSettings();
+    showToast("对话风格已更新", "success");
+  } catch (error) {
+    if (button) {
+      button.disabled = false;
+      button.textContent = "保存选择";
+    }
+    showToast(formatError(error), "error");
+  }
+}
+
 async function openLlmSettings() {
   let config = state.llm;
   let agents = [];
   let workbuddy = state.workbuddy;
   let workbuddyModels = state.workbuddyModels;
   try {
+    await ensureResponseStyleQuestionnaire();
     config = await invoke("llm_config_get");
     state.llm = config;
     agents = await invoke("external_agent_status");
@@ -2551,14 +3763,13 @@ async function openLlmSettings() {
         </header>
         <div class="modal-body">
           <div class="gap-banner">
-            <span>${icon(workbuddy.connected && workbuddy.model ? "check-circle" : "alert-circle")}</span>
+            <span>${icon(state.modelHealth?.status === "ready" ? "check-circle" : "alert-circle")}</span>
             <div>
-              <strong>${workbuddy.connected && workbuddy.model
-                ? `系统模型通道：WorkBuddy · ${escapeHtml(workbuddy.model)}`
-                : "尚未选择 WorkBuddy 系统模型"}</strong>
-              <p>资料识别、资料分析和右侧 Agent 对话框共用这一个模型通道。</p>
+              <strong>统一模型状态：${escapeHtml(modelHealthLabel())}</strong>
+              <p>${escapeHtml(formatError(state.modelHealth?.errorMessage || "资料识别、资料分析和右侧 Agent 对话框共用这一个模型通道。"))}</p>
             </div>
           </div>
+          ${renderResponseStyleSetting()}
           ${renderWorkBuddySettings()}
           <div class="section-bar" style="margin-top:18px">
             <div>
@@ -2818,6 +4029,7 @@ async function pollWorkBuddyQrLogin() {
       state.workbuddyQr = null;
       state.workbuddyQrStatus = "";
       await refreshWorkBuddyStatus();
+      await refreshModelHealth();
       if (settingsOpen) await openLlmSettings();
       else if (state.data) renderAll();
       if (state.workbuddy.connected) {
@@ -2873,6 +4085,7 @@ async function connectWorkBuddy() {
     state.workbuddyProfile = await invoke("workbuddy_login");
     state.workbuddyModels = [];
     await refreshWorkBuddyStatus();
+    await refreshModelHealth();
     showToast("WorkBuddy 账号已连接", "success");
     await openLlmSettings();
   } catch (error) {
@@ -2892,6 +4105,7 @@ async function disconnectWorkBuddy() {
   if (button) button.disabled = true;
   try {
     state.workbuddy = await invoke("workbuddy_logout");
+    await refreshModelHealth();
     state.workbuddyProfile = null;
     state.workbuddyModels = [];
     state.workbuddyResult = null;
@@ -2908,6 +4122,7 @@ async function refreshWorkBuddyProfile() {
   if (button) button.disabled = true;
   try {
     state.workbuddyProfile = await invoke("workbuddy_profile");
+    await refreshModelHealth();
     await openLlmSettings();
     showToast("WorkBuddy 账号信息已刷新", "success");
   } catch (error) {
@@ -3099,9 +4314,74 @@ async function clearExternalAgent(agentId) {
   }
 }
 
+function openStorageRecovery() {
+  const storage = state.storage || {};
+  const canRestore = Number(storage.backupCount || 0) > 0;
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop">
+      <section class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="storageRecoveryTitle">
+        <header class="modal-head">
+          <div>
+            <h2 id="storageRecoveryTitle">本地数据需要恢复</h2>
+            <p>系统已暂停写入，避免覆盖仍然可恢复的数据。</p>
+          </div>
+          <button class="icon-button" type="button" data-action="close-modal" aria-label="暂不处理">${icon("x")}</button>
+        </header>
+        <div class="modal-body">
+          <div class="gap-banner">
+            <span>${icon("alert-circle")}</span>
+            <div>
+              <strong>没有自动创建空知识库</strong>
+              <p>${escapeHtml(storage.error || "本地主库无法读取，请从最近一次有效备份恢复。")}</p>
+            </div>
+          </div>
+          <div class="detail-grid" style="margin-top:14px">
+            <div class="detail-cell"><span>主库</span><strong>${escapeHtml(storage.databasePath || "未知")}</strong></div>
+            <div class="detail-cell"><span>有效备份</span><strong>${Number(storage.backupCount || 0)} 份</strong></div>
+            <div class="detail-cell"><span>当前修订</span><strong>${escapeHtml(storage.revision ?? "不可读取")}</strong></div>
+            <div class="detail-cell"><span>恢复策略</span><strong>${canRestore ? "使用最近有效备份" : "需要手工检查"}</strong></div>
+          </div>
+          <p class="source-excerpt" style="margin-top:14px">恢复会先保留不可打开的数据库文件，再将最近一次通过校验的备份提交为新的主库修订。原始 JSON 数据文件不会被删除。</p>
+        </div>
+        <footer class="modal-actions">
+          <button class="button ghost" type="button" data-action="close-modal">暂不处理</button>
+          <button class="button primary" type="button" data-action="restore-storage-backup" ${canRestore ? "" : "disabled"}>
+            ${icon("refresh")}从最近备份恢复
+          </button>
+        </footer>
+      </section>
+    </div>
+  `;
+}
+
+async function restoreStorageBackup() {
+  const button = modalRoot.querySelector("[data-action='restore-storage-backup']");
+  if (button) {
+    button.disabled = true;
+    button.textContent = "正在校验并恢复…";
+  }
+  try {
+    state.data = await invoke("restore_storage_backup");
+    state.selectedNodeId = state.data.selectedNodeId;
+    await refreshStorageStatus();
+    closeModal();
+    renderAll();
+    showToast("已从最近一次有效备份恢复", "success");
+  } catch (error) {
+    if (button) {
+      button.disabled = false;
+      button.innerHTML = `${icon("refresh")}从最近备份恢复`;
+    }
+    await refreshStorageStatus();
+    showToast(formatError(error), "error");
+  }
+}
+
 function openStatus() {
   const service = state.data.service;
   const ingest = state.ingest || {};
+  const storage = state.storage || {};
+  const health = state.modelHealth || {};
   const channel =
     ingest.ready && ingest.port
       ? `<div class="ingest-channel">
@@ -3138,9 +4418,15 @@ function openStatus() {
               <span class="status-item-icon">${icon("check-circle")}</span>
               <div><strong>Rust 解析器</strong><span>HTML / Markdown / PDF / DOCX 已接通</span></div>
             </div>
-            <div class="status-item">
-              <span class="status-item-icon">${icon("database")}</span>
-              <div><strong>本地数据</strong><span>知识树、来源、预览与复习记录已持久化</span></div>
+            <div class="status-item ${storage.ready ? "" : "offline"}">
+              <span class="status-item-icon">${icon(storage.ready ? "database" : "alert-circle")}</span>
+              <div>
+                <strong>本地事务数据库</strong>
+                <span>${storage.ready
+                  ? `SQLite · 修订 ${escapeHtml(storage.revision ?? 0)} · ${Number(storage.backupCount || 0)} 份滚动备份`
+                  : escapeHtml(storage.error || "不可用，写入已暂停")}</span>
+              </div>
+              ${storage.ready ? "" : `<button class="button compact" type="button" data-action="storage-recovery">恢复</button>`}
             </div>
             <div class="status-item">
               <span class="status-item-icon">${icon("git-branch")}</span>
@@ -3150,14 +4436,14 @@ function openStatus() {
               <span class="status-item-icon">${icon("link")}</span>
               <div><strong>浏览器采集</strong><span>${ingest.ready ? `运行中 · 127.0.0.1:${ingest.port} · 已接收 ${ingest.received || 0} 次` : "未运行"}</span></div>
             </div>
-            <div class="status-item ${state.workbuddy.connected && state.workbuddy.model || state.llm.configured ? "" : "offline"}">
-              <span class="status-item-icon">${icon(state.workbuddy.connected && state.workbuddy.model || state.llm.configured ? "check-circle" : "bot")}</span>
-              <div><strong>系统模型通道</strong><span>${state.workbuddy.connected && state.workbuddy.model ? `WorkBuddy · ${escapeHtml(state.workbuddy.model)}` : state.llm.configured ? `兼容 API · ${escapeHtml(state.llm.model)}` : "尚未选择模型"}</span></div>
+            <div class="status-item ${health.status === "ready" ? "" : "offline"}">
+              <span class="status-item-icon">${icon(health.status === "ready" ? "check-circle" : "bot")}</span>
+              <div><strong>系统模型通道</strong><span>${escapeHtml(modelHealthLabel(health))}</span>${health.errorMessage ? `<small>${escapeHtml(formatError(health.errorMessage))}</small>` : ""}</div>
               <button class="button compact" type="button" data-action="llm-settings">配置</button>
             </div>
-            <div class="status-item ${state.workbuddy.connected ? "" : "offline"}">
-              <span class="status-item-icon">${icon(state.workbuddy.connected ? "check-circle" : "link")}</span>
-              <div><strong>WorkBuddy 账号</strong><span>${state.workbuddy.connected ? `已连接 · ${escapeHtml(state.workbuddy.model || "尚未选择全局模型")}` : "未连接 · 余额需在 WorkBuddy 官方账户查看"}</span></div>
+            <div class="status-item ${health.sessionValid ? "" : "offline"}">
+              <span class="status-item-icon">${icon(health.sessionValid ? "check-circle" : "link")}</span>
+              <div><strong>WorkBuddy 账号</strong><span>${health.sessionValid ? `会话有效 · ${escapeHtml(health.model || "尚未选择全局模型")}` : "未连接或会话失效 · 余额需在 WorkBuddy 官方账户查看"}</span></div>
               <button class="button compact" type="button" data-action="llm-settings">配置</button>
             </div>
           </div>
@@ -3165,6 +4451,7 @@ function openStatus() {
           ${channel}
         </div>
         <footer class="modal-actions">
+          <button class="button ghost" type="button" data-action="open-undo" ${storage.backupCount > 0 && !storage.writeBlocked ? "" : "disabled"}>${icon("refresh")}撤销上次变更</button>
           <button class="button ghost" type="button" data-action="open-reset">重置本地数据</button>
           <button class="button" type="button" data-action="export-capsule">${icon("download")}导出知识胶囊</button>
           <button class="button" type="button" data-action="restart-ingest">${icon("refresh")}重新生成通道</button>
@@ -3173,6 +4460,58 @@ function openStatus() {
       </section>
     </div>
   `;
+}
+
+function openUndoConfirmation() {
+  const storage = state.storage || {};
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop">
+      <section class="modal narrow" role="dialog" aria-modal="true" aria-labelledby="undoTitle">
+        <header class="modal-head">
+          <div>
+            <h2 id="undoTitle">撤销上次本地变更？</h2>
+            <p>系统会恢复最近一次外部校验备份，并保留当前修订。</p>
+          </div>
+          <button class="icon-button" type="button" data-action="close-modal" aria-label="关闭">${icon("x")}</button>
+        </header>
+        <div class="modal-body">
+          <div class="gap-banner">
+            <span>${icon("refresh")}</span>
+            <div>
+              <strong>恢复到修订 ${escapeHtml(Math.max(0, Number(storage.revision || 1) - 1))}</strong>
+              <p>当前状态会先进入备份，因此再次执行该操作可以切回当前修订。跨多次历史选择尚未开放。</p>
+            </div>
+          </div>
+        </div>
+        <footer class="modal-actions">
+          <button class="button" type="button" data-action="close-modal">取消</button>
+          <button class="button primary" type="button" data-action="undo-last-change">${icon("refresh")}恢复上次修订</button>
+        </footer>
+      </section>
+    </div>
+  `;
+}
+
+async function undoLastChange() {
+  const button = modalRoot.querySelector("[data-action='undo-last-change']");
+  if (button) {
+    button.disabled = true;
+    button.textContent = "正在恢复…";
+  }
+  try {
+    state.data = await invoke("undo_last_change");
+    state.selectedNodeId = state.data.selectedNodeId;
+    await refreshStorageStatus();
+    closeModal();
+    renderAll();
+    showToast("已恢复上次本地修订", "success");
+  } catch (error) {
+    if (button) {
+      button.disabled = false;
+      button.innerHTML = `${icon("refresh")}恢复上次修订`;
+    }
+    showToast(formatError(error), "error");
+  }
 }
 
 function openResetConfirmation() {
@@ -3252,9 +4591,32 @@ function showToast(message, type = "") {
 }
 
 function formatError(error) {
-  if (typeof error === "string") return error;
-  if (error?.message) return error.message;
-  return "操作失败，请稍后重试";
+  const raw =
+    typeof error === "string"
+      ? error
+      : error?.message || "操作失败，请稍后重试";
+  const mappings = [
+    ["parse.no_content", "未能从文件中提取有效内容"],
+    ["ocr.file_corrupt", "文件损坏，无法读取页面，请检查原文件"],
+    ["ocr.pdf_encrypted", "PDF 受密码保护，请提供有权限访问的文件"],
+    ["ocr.page_render_failed", "PDF 页面渲染失败，请重试或降低分辨率"],
+    ["ocr.image_decode_failed", "图片无法解码，请检查图片是否完整"],
+    ["ocr.language_model_missing", "缺少系统 OCR 语言包，请先在 Windows 设置中安装"],
+    ["ocr.engine_unavailable", "本地 OCR 引擎暂不可用"],
+    ["ocr.resource_limit", "文件或页面过大，请拆分后重试"],
+    ["ocr.low_confidence", "部分文字识别可信度较低，需要人工校对"],
+    ["broker.version_incompatible", "当前模型服务版本过低，请更新后重试"],
+    ["WorkBuddy Broker 版本过旧", "当前 WorkBuddy 服务版本过低，请更新后重试"],
+    ["model.catalog.unavailable", "暂时无法获取可用模型列表"],
+    ["AuthorMissing", "未能识别资料作者"],
+  ];
+  let friendly = raw;
+  for (const [code, message] of mappings) {
+    if (friendly.includes(code)) {
+      friendly = friendly.split(code).join(message);
+    }
+  }
+  return friendly;
 }
 
 boot();

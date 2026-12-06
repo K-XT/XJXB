@@ -169,11 +169,13 @@ fn pdf_text(value: &PdfValue) -> Option<String> {
     };
     if bytes.starts_with(&[0xFE, 0xFF]) {
         let pairs = bytes.get(2..)?;
-        if pairs.len() % 2 != 0 {
+        if !pairs.len().is_multiple_of(2) {
             return None;
         }
         let units: Vec<u16> = pairs
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
             .collect();
         let mut text = String::new();

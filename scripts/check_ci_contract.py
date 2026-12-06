@@ -79,8 +79,8 @@ def check_no_duplicate_logic(justfile_text):
             problems.append(f"{name} :: 任务体为空")
             continue
         for line in lines:
-            if not line.startswith("python3 -B"):
-                problems.append(f"{name} :: 任务体未以 python3 -B 开头：{line}")
+            if not line.startswith(("python -B", "python3 -B", "node --check", "just verify-")):
+                problems.append(f"{name} :: 任务体包含未登记动作：{line}")
             if "cargo metadata" in line or "cargo tree" in line:
                 problems.append(f"{name} :: 含重复判定逻辑：{line}")
     ok = bool(verify_tasks) and not problems
@@ -91,7 +91,7 @@ def run_checks(ci_text, justfile_text):
     return [
         ("CI 触发范围覆盖 PR 与 main", "check_ci_trigger", check_ci_trigger(ci_text)),
         ("CI 必过步骤齐全", "check_ci_required_steps", check_ci_required_steps(ci_text)),
-        ("三项 skipped 显式声明", "check_ci_skipped_steps", check_ci_skipped_steps(ci_text)),
+        ("历史 skipped 已清零", "check_ci_skipped_steps", check_ci_skipped_steps(ci_text)),
         ("CI 无掩盖失败写法", "check_ci_no_masking", check_ci_no_masking(ci_text)),
         ("CI 缓存键含两个哈希", "check_ci_cache_key", check_ci_cache_key(ci_text)),
         ("CI 不硬编码 Rust 版本", "check_toolchain_pin", check_toolchain_pin(ci_text)),

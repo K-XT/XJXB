@@ -21,12 +21,12 @@ class TestVerifyDeps(unittest.TestCase):
         cls.spec_path = support.REPO_ROOT / verify_deps.SPEC_RELATIVE
         cls.allowed = verify_deps.load_allowed_edges(cls.spec_path)
 
-    def test_allowed_matrix_has_21_edges(self):
+    def test_allowed_matrix_has_28_edges(self):
         self.assertEqual(len(self.allowed), contracts.EXPECTED_ALLOWED_EDGE_COUNT)
 
     def test_forward_all_checks_pass(self):
-        original = contracts.EXTERNAL_DEPENDENCY_WHITELIST
-        contracts.EXTERNAL_DEPENDENCY_WHITELIST = ()
+        original = contracts.ALLOWED_DIRECT_EXTERNAL_DEPENDENCIES
+        contracts.ALLOWED_DIRECT_EXTERNAL_DEPENDENCIES = ()
         try:
             metadata = support.fake_metadata(edges=self.allowed)
             self.assertTrue(verify_deps.check_member_set(metadata)[0])
@@ -38,14 +38,14 @@ class TestVerifyDeps(unittest.TestCase):
             self.assertTrue(verify_deps.check_dev_edges(metadata)[0])
             self.assertTrue(verify_deps.check_external_deps(metadata)[0])
         finally:
-            contracts.EXTERNAL_DEPENDENCY_WHITELIST = original
+            contracts.ALLOWED_DIRECT_EXTERNAL_DEPENDENCIES = original
 
     def test_m01_extra_member_is_red(self):
         members = list(contracts.EXPECTED_MEMBER_NAMES) + ["sc-extra"]
         metadata = support.fake_metadata(member_names=members)
         ok, evidence, _ = verify_deps.check_member_set(metadata)
         self.assertFalse(ok)
-        self.assertIn("期望 9，实际 10", evidence)
+        self.assertIn("期望 11，实际 12", evidence)
 
     def test_m02_core_depends_on_parser_is_red(self):
         edges = [*self.allowed, ("sc-core", "sc-parser")]
@@ -72,54 +72,40 @@ class TestVerifyDeps(unittest.TestCase):
 
     def test_m16_tampered_expected_count_is_red(self):
         original = contracts.EXPECTED_MEMBER_COUNT
-        contracts.EXPECTED_MEMBER_COUNT = 10
+        contracts.EXPECTED_MEMBER_COUNT = 12
         try:
             metadata = support.fake_metadata()
             ok, evidence, _ = verify_deps.check_member_set(metadata)
         finally:
             contracts.EXPECTED_MEMBER_COUNT = original
         self.assertFalse(ok)
-        self.assertIn("期望 10，实际 9", evidence)
+        self.assertIn("期望 12，实际 11", evidence)
 
 
     def test_m17_unlisted_external_dependency_is_red(self):
-        original = contracts.EXTERNAL_DEPENDENCY_WHITELIST
-        contracts.EXTERNAL_DEPENDENCY_WHITELIST = ()
+        original = contracts.ALLOWED_DIRECT_EXTERNAL_DEPENDENCIES
+        contracts.ALLOWED_DIRECT_EXTERNAL_DEPENDENCIES = ()
         try:
             metadata = support.fake_metadata(edges=self.allowed)
-            metadata["packages"].append(
-                {
-                    "id": "registry+https://github.com/rust-lang/crates.io-index#redb@X.Y.Z",
-                    "name": "redb",
-                    "manifest_path": "/tmp/probe/redb/Cargo.toml",
-                }
-            )
+            metadata["packages"][0]["dependencies"] = [{"name": "redb"}]
             ok, evidence, details = verify_deps.check_external_deps(metadata)
         finally:
-            contracts.EXTERNAL_DEPENDENCY_WHITELIST = original
+            contracts.ALLOWED_DIRECT_EXTERNAL_DEPENDENCIES = original
         self.assertFalse(ok)
         self.assertIn("unlisted=1", evidence)
-        self.assertIn("未登记外部依赖 redb", "\n".join(details))
+        self.assertIn("未登记直接依赖 redb", "\n".join(details))
 
     def test_m18_stale_whitelist_entry_is_red(self):
         metadata = support.fake_metadata(edges=self.allowed)
-        original = contracts.EXTERNAL_DEPENDENCY_WHITELIST
-        contracts.EXTERNAL_DEPENDENCY_WHITELIST = (
-            contracts.ExternalDependency(
-                name="ghost",
-                version="=0.0.0",
-                license="MIT",
-                owner_task="T-08",
-                kind="direct",
-            ),
-        )
+        original = contracts.ALLOWED_DIRECT_EXTERNAL_DEPENDENCIES
+        contracts.ALLOWED_DIRECT_EXTERNAL_DEPENDENCIES = ("ghost",)
         try:
             ok, evidence, details = verify_deps.check_external_deps(metadata)
         finally:
-            contracts.EXTERNAL_DEPENDENCY_WHITELIST = original
+            contracts.ALLOWED_DIRECT_EXTERNAL_DEPENDENCIES = original
         self.assertFalse(ok)
         self.assertIn("stale=1", evidence)
-        self.assertIn("白名单条目未出现 ghost", "\n".join(details))
+        self.assertIn("允许清单条目未出现 ghost", "\n".join(details))
 
 
 if __name__ == "__main__":

@@ -7,12 +7,7 @@ __pycache__/
 
 # 系统文件与本地工具配置
 .DS_Store
-.codeartsdoer/
-.arts/
 .security/
-
-# 本地便携测试包
-dist-test/
 
 # WorkBuddy Broker 本地密钥
 .env

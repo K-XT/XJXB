@@ -145,7 +145,7 @@ pub(crate) fn md5(input: &[u8]) -> [u8; 16] {
         message.push(0);
     }
     message.extend_from_slice(&bits.to_le_bytes());
-    for block in message.chunks_exact(64) {
+    for block in message.as_chunks::<64>().0 {
         let mut words = [0u32; 16];
         for (index, word) in words.iter_mut().enumerate() {
             let start = index * 4;
@@ -218,7 +218,7 @@ pub(crate) fn sha256(input: &[u8]) -> [u8; 32] {
         message.push(0);
     }
     message.extend_from_slice(&bits.to_be_bytes());
-    for block in message.chunks_exact(64) {
+    for block in message.as_chunks::<64>().0 {
         let mut words = [0u32; 64];
         for index in 0..16 {
             let start = index * 4;
@@ -329,7 +329,7 @@ fn digest512(input: &[u8], iv: &[u64; 8]) -> [u8; 64] {
         message.push(0);
     }
     message.extend_from_slice(&bits.to_be_bytes());
-    for block in message.chunks_exact(128) {
+    for block in message.as_chunks::<128>().0 {
         let mut words = [0u64; 80];
         for index in 0..16 {
             let start = index * 8;
@@ -490,14 +490,14 @@ pub(crate) fn aes_cbc_encrypt_raw(
     data: &[u8],
     iv: &[u8],
 ) -> Result<Vec<u8>, StreamError> {
-    if data.len() % 16 != 0 || iv.len() != 16 || !matches!(key.len(), 16 | 32) {
+    if !data.len().is_multiple_of(16) || iv.len() != 16 || !matches!(key.len(), 16 | 32) {
         return Err(StreamError::Invalid);
     }
     let schedule = aes_expand(key);
     let mut previous = [0u8; 16];
     previous.copy_from_slice(iv);
     let mut out = Vec::with_capacity(data.len());
-    for chunk in data.chunks_exact(16) {
+    for chunk in data.as_chunks::<16>().0 {
         let mut block = [0u8; 16];
         for index in 0..16 {
             block[index] = chunk[index] ^ previous[index];
@@ -699,14 +699,14 @@ pub(crate) fn aes_cbc_decrypt_raw(
     data: &[u8],
     iv: &[u8],
 ) -> Result<Vec<u8>, StreamError> {
-    if data.len() % 16 != 0 || iv.len() != 16 || !matches!(key.len(), 16 | 32) {
+    if !data.len().is_multiple_of(16) || iv.len() != 16 || !matches!(key.len(), 16 | 32) {
         return Err(StreamError::Invalid);
     }
     let schedule = aes_expand(key);
     let mut previous = [0u8; 16];
     previous.copy_from_slice(iv);
     let mut out = Vec::with_capacity(data.len());
-    for chunk in data.chunks_exact(16) {
+    for chunk in data.as_chunks::<16>().0 {
         let mut block = [0u8; 16];
         block.copy_from_slice(chunk);
         let decrypted = aes_decrypt_block(&schedule, key.len() / 4 + 6, block);
@@ -778,7 +778,9 @@ fn aes_expand(key: &[u8]) -> Vec<[u8; 16]> {
     let total = 4 * (nr + 1);
     let table = sbox();
     let mut words: Vec<[u8; 4]> = key
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|chunk| [chunk[0], chunk[1], chunk[2], chunk[3]])
         .collect();
     let mut rcon = 1u8;
@@ -809,7 +811,9 @@ fn aes_expand(key: &[u8]) -> Vec<[u8; 16]> {
         ]);
     }
     words
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|chunk| {
             let mut round = [0u8; 16];
             for (index, word) in chunk.iter().enumerate() {
