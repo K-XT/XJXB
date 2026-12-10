@@ -80,6 +80,7 @@ pub struct OcrPageRecord {
     #[serde(default)]
     pub confidence: Option<u8>,
     pub status: String,
+    /// 相对 assetKey（如 `runs/<run>/page-N.jpg`）；旧数据由启动迁移转换。
     #[serde(default)]
     pub preview_asset_path: String,
     #[serde(default)]
@@ -92,6 +93,8 @@ pub struct KnowledgeRevisionRecord {
     pub id: String,
     pub knowledge_id: String,
     pub revision_number: u32,
+    #[serde(default)]
+    pub snapshot_version: u32,
     pub old_content: Option<String>,
     pub new_content: String,
     pub operation: String,
@@ -242,6 +245,8 @@ pub struct PreviewRecord {
     pub source_hash: String,
     #[serde(default)]
     pub parse_status: String,
+    #[serde(default)]
+    pub target_node_id: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -413,6 +418,10 @@ pub struct ServiceStatus {
     pub model_connected: bool,
     pub message: String,
     pub version: String,
+    /// 当前二进制是否用 `e2e-seams` feature 编译；生产恒为 false。
+    pub e2e_seams: bool,
+    /// `e2e-seams` 编译且 `SC_E2E=1` 时为 true；UI 不读取。
+    pub e2e_runtime_enabled: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -599,7 +608,18 @@ pub fn snapshot(data: &StoreData, selected_node_id: Option<String>) -> AppSnapsh
         knowledge_points: data.knowledge_points.clone(),
         sources: data.sources.clone(),
         kp_sources: data.kp_sources.clone(),
-        previews: data.previews.clone(),
+        previews: data
+            .previews
+            .iter()
+            .map(|preview| {
+                let mut preview = preview.clone();
+                preview.source_asset_path.clear();
+                for page in &mut preview.ocr_pages {
+                    page.preview_asset_path.clear();
+                }
+                preview
+            })
+            .collect(),
         reviews: data.reviews.clone(),
         response_style: data.response_style.clone(),
         knowledge_revisions: data.knowledge_revisions.clone(),
@@ -623,6 +643,8 @@ pub fn snapshot(data: &StoreData, selected_node_id: Option<String>) -> AppSnapsh
                     .to_owned()
             },
             version: env!("CARGO_PKG_VERSION").to_owned(),
+            e2e_seams: cfg!(feature = "e2e-seams"),
+            e2e_runtime_enabled: crate::e2e_config::runtime_enabled(),
         },
     }
 }
@@ -703,13 +725,14 @@ pub fn parse_import(request: &ParseFileRequest) -> Result<PreviewRecord, String>
                     let definition = candidate
                         .definition
                         .unwrap_or_else(|| candidate.quote.clone());
-                    let assessment = crate::extraction_quality::assess(
+                    let assessment = crate::extraction_quality::assess_with_context(
                         &candidate.canonical_name,
                         &definition,
                         &candidate.quote,
                         &document.text,
                         &title,
                         false,
+                        candidate.kp_type.as_str(),
                     );
                     let signals = candidate
                         .signals
@@ -817,6 +840,7 @@ pub fn parse_import(request: &ParseFileRequest) -> Result<PreviewRecord, String>
         source_asset_path: String::new(),
         source_hash: sha256_hex(&request.bytes),
         parse_status: "parsed".to_owned(),
+        target_node_id: String::new(),
     };
     Ok(preview)
 }
@@ -883,13 +907,14 @@ fn supplement_rule_candidates(
             if seen.contains(&normalized) || name == title {
                 continue;
             }
-            let assessment = crate::extraction_quality::assess(
+            let assessment = crate::extraction_quality::assess_with_context(
                 name,
                 sentence,
                 sentence,
                 &document.text,
                 title,
                 false,
+                &kp_type,
             );
             seen.insert(normalized);
             let confidence = assessment.score.saturating_sub(5).min(82);

@@ -22,10 +22,14 @@ const state = {
   view: "knowledge",
   contentTab: "knowledge",
   treeFilter: "all",
+  inboxFilter: "all",
   expanded: new Set(["fw-io", "fw-io-01", "fw-py", "fw-ee"]),
   treeOpen: true,
   agentOpen: true,
   agentBusy: false,
+  agentIntent: "",
+  agentRun: null,
+  agentProgressTimer: null,
   llm: {
     baseUrl: "https://api.deepseek.com/v1",
     model: "deepseek-chat",
@@ -410,6 +414,7 @@ function bindEvents() {
     }
   });
   agentInput.addEventListener("input", () => {
+    state.agentIntent = "";
     agentInput.style.height = "auto";
     agentInput.style.height = `${Math.min(agentInput.scrollHeight, 130)}px`;
   });
@@ -432,6 +437,7 @@ function bindEvents() {
   });
   document.addEventListener("click", handleDelegatedClick);
   document.addEventListener("change", handleDelegatedChange);
+  document.addEventListener("error", handleOcrImageError, true);
   document.addEventListener("keydown", handleKeydown);
   treeRoot.addEventListener("keydown", handleTreeKeydown);
   treeRoot.addEventListener("dragstart", handleTreeDragStart);
@@ -439,7 +445,25 @@ function bindEvents() {
   treeRoot.addEventListener("dragleave", handleTreeDragLeave);
   treeRoot.addEventListener("drop", handleTreeDrop);
   treeRoot.addEventListener("dragend", clearTreeDragState);
+  void bindAgentProgressEvents();
   bindDragAndDrop();
+}
+
+async function bindAgentProgressEvents() {
+  const listen = window.__TAURI__?.event?.listen;
+  if (!listen) return;
+  await listen("agent://progress", ({ payload }) => {
+    if (!payload?.runId || !state.agentBusy) return;
+    if (state.agentRun?.runId && state.agentRun.runId !== "pending" && state.agentRun.runId !== payload.runId) {
+      return;
+    }
+    state.agentRun = {
+      ...state.agentRun,
+      ...payload,
+      startedAtMs: Date.now() - Number(payload.elapsedMs || 0),
+    };
+    renderAgentMessages();
+  });
 }
 
 function bindDragAndDrop() {
@@ -906,7 +930,16 @@ function renderSourceCards(sources) {
 }
 
 function renderInbox() {
-  const previews = state.data.previews;
+  const allPreviews = state.data.previews;
+  const previews = allPreviews.filter(matchesInboxFilter);
+  const filters = [
+    ["all", "全部", allPreviews.length],
+    ["high_quality", "高质量", allPreviews.filter(matchesInboxFilterWith("high_quality")).length],
+    ["needs_review", "待修正", allPreviews.filter(matchesInboxFilterWith("needs_review")).length],
+    ["no_candidates", "无候选", allPreviews.filter(matchesInboxFilterWith("no_candidates")).length],
+    ["ocr_review", "OCR 待校对", allPreviews.filter(matchesInboxFilterWith("ocr_review")).length],
+    ["duplicates", "疑似重复", allPreviews.filter(matchesInboxFilterWith("duplicates")).length],
+  ];
   contentRoot.innerHTML = `
     <div class="page-kicker">${icon("inbox", 14)} COLLECTION INBOX</div>
     <header class="page-header">
@@ -927,8 +960,16 @@ function renderInbox() {
     <div class="section-bar">
       <div>
         <h2>待整理内容</h2>
-        <p>${previews.length ? `${previews.length} 篇等待确认` : "当前没有待处理内容"}</p>
+        <p>${allPreviews.length ? `${previews.length} / ${allPreviews.length} 篇符合当前筛选` : "当前没有待处理内容"}</p>
       </div>
+    </div>
+    <div class="inbox-filters" aria-label="收件箱筛选">
+      ${filters
+        .map(
+          ([value, label, count]) => `<button class="filter-pill ${state.inboxFilter === value ? "active" : ""}" type="button"
+            data-inbox-filter="${value}">${label} ${count}</button>`,
+        )
+        .join("")}
     </div>
     ${
       previews.length
@@ -948,6 +989,47 @@ function renderInbox() {
     </div>
     ${renderSourceCards(state.data.sources.slice(-4).reverse())}
   `;
+}
+
+function matchesInboxFilter(preview) {
+  return matchesInboxFilterWith(state.inboxFilter)(preview);
+}
+
+function matchesInboxFilterWith(filter) {
+  return (preview) => {
+    if (filter === "all") return true;
+    if (filter === "high_quality") {
+      return preview.candidates.some(candidateReady);
+    }
+    if (filter === "needs_review") {
+      return preview.candidates.some((candidate) => !candidateReady(candidate));
+    }
+    if (filter === "no_candidates") {
+      return !preview.candidates.length;
+    }
+    if (filter === "ocr_review") {
+      return (preview.ocrBlocks || []).some(
+        (block) => block.needsReview && !block.manuallyVerified,
+      );
+    }
+    if (filter === "duplicates") {
+      const keys = preview.candidates.map((candidate) =>
+        normalizeCandidateKey(candidate.canonicalName),
+      );
+      return (
+        preview.candidates.some((candidate) =>
+          (candidate.signals || []).includes("near_duplicate_merged"),
+        ) || new Set(keys).size < keys.length
+      );
+    }
+    return true;
+  };
+}
+
+function normalizeCandidateKey(value) {
+  return String(value || "")
+    .toLowerCase()
+    .replace(/[{}\[\]()（）_\-.—…:：\s]/g, "");
 }
 
 function renderPreviewCard(preview) {
@@ -981,9 +1063,6 @@ function renderOcrReview(preview) {
         (block) => Number(block.pageNumber) === Number(page.pageNumber),
       );
       const pending = blocks.filter((block) => block.needsReview && !block.manuallyVerified).length;
-      const imageSrc = page.previewAssetPath && window.__TAURI__?.core?.convertFileSrc
-        ? window.__TAURI__.core.convertFileSrc(page.previewAssetPath)
-        : "";
       return `
         <details class="ocr-page" ${pending ? "open" : ""}>
           <summary>
@@ -992,7 +1071,14 @@ function renderOcrReview(preview) {
             <span>${confidenceText(page.confidence, "OCR ")}</span>
           </summary>
           <div class="ocr-page-body">
-            ${imageSrc ? `<img class="ocr-page-image" src="${escapeHtml(imageSrc)}" alt="第 ${page.pageNumber} 页 OCR 原图">` : ""}
+            <div class="ocr-page-media">
+              <img class="ocr-page-image" hidden data-preview-id="${escapeHtml(preview.id)}" data-page-number="${page.pageNumber}" alt="第 ${page.pageNumber} 页 OCR 原图">
+              <div class="ocr-page-image-error" hidden>
+                <strong>${icon("alert-circle", 15)} 原图加载失败</strong>
+                <p>无法显示第 ${page.pageNumber} 页原图，OCR 文本仍可校对。</p>
+                <button class="button compact" type="button" data-action="retry-ocr-image">${icon("refresh", 14)}重试加载</button>
+              </div>
+            </div>
             <div class="ocr-block-list">
               ${blocks.map((block) => `
                 <div class="ocr-block ${block.needsReview ? "needs-review" : ""}">
@@ -1208,10 +1294,28 @@ function renderAgentMessages() {
     (state.agentBusy
       ? `<div class="agent-message">
           <span class="message-avatar">${icon("sparkles", 14)}</span>
-          <div class="message-bubble"><span class="typing-indicator" aria-label="Agent 正在执行"><i></i><i></i><i></i></span></div>
+          <div class="message-bubble agent-progress-card" role="status" aria-live="polite">
+            <div class="agent-progress-head">
+              <strong>${escapeHtml(state.agentRun?.role || "协调员")}</strong>
+              <span>${formatElapsed(state.agentRun?.elapsedMs || 0)}</span>
+            </div>
+            <p>${escapeHtml(state.agentRun?.label || "正在启动 Agent 任务")}</p>
+            <div class="agent-progress-track" aria-hidden="true"><span></span></div>
+            <button class="button compact agent-cancel" type="button" data-action="cancel-agent-run"
+              aria-label="停止当前 Agent 任务"
+              ${!state.agentRun?.runId || state.agentRun.runId === "pending" || state.agentRun.cancelRequested ? "disabled" : ""}>
+              ${state.agentRun?.cancelRequested ? "正在停止…" : "停止任务"}
+            </button>
+          </div>
         </div>`
       : "");
   agentMessages.scrollTop = agentMessages.scrollHeight;
+}
+
+function formatElapsed(milliseconds) {
+  const seconds = Math.max(0, Math.floor(Number(milliseconds || 0) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  return `${String(minutes).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
 async function renderSearch() {
@@ -1306,6 +1410,7 @@ function handleDelegatedClick(event) {
   const viewElement = event.target.closest("[data-view]");
   const tabElement = event.target.closest("[data-content-tab]");
   const filterElement = event.target.closest("[data-tree-filter]");
+  const inboxFilterElement = event.target.closest("[data-inbox-filter]");
   const promptElement = event.target.closest("[data-prompt]");
 
   if (!event.target.closest(".search-area")) {
@@ -1313,6 +1418,7 @@ function handleDelegatedClick(event) {
     searchResults.hidden = true;
   }
   if (promptElement) {
+    state.agentIntent = promptElement.dataset.intent || "";
     agentInput.value = promptElement.dataset.prompt;
     document.getElementById("agentForm").requestSubmit();
     return;
@@ -1323,6 +1429,11 @@ function handleDelegatedClick(event) {
       button.classList.toggle("active", button === filterElement);
     });
     renderTree();
+    return;
+  }
+  if (inboxFilterElement) {
+    state.inboxFilter = inboxFilterElement.dataset.inboxFilter;
+    renderInbox();
     return;
   }
   if (tabElement) {
@@ -1411,6 +1522,10 @@ function handleDelegatedClick(event) {
   }
   if (action === "retry-ocr") {
     void retryOcr(actionElement.dataset.previewId);
+    return;
+  }
+  if (action === "retry-ocr-image") {
+    retryOcrImage(actionElement);
     return;
   }
   if (action === "edit-kp" || action === "mark-kp-invalid") {
@@ -1674,6 +1789,10 @@ function handleDelegatedClick(event) {
     commitPreview(actionElement.dataset.previewId);
     return;
   }
+  if (action === "cancel-agent-run") {
+    void cancelAgentRun();
+    return;
+  }
   if (action === "apply-agent") {
     openApplyConfirmation();
     return;
@@ -1707,6 +1826,15 @@ function handleDelegatedClick(event) {
 }
 
 function handleDelegatedChange(event) {
+  const previewNode = event.target.closest("#previewNode");
+  if (previewNode) {
+    void savePreviewTargetNode(
+      previewNode.dataset.previewId || "",
+      previewNode.value,
+      previewNode,
+    );
+    return;
+  }
   const globalModel = event.target.closest("[data-global-workbuddy-model]");
   if (globalModel) {
     void saveWorkBuddyGlobalModel(globalModel.value, globalModel);
@@ -1717,6 +1845,25 @@ function handleDelegatedChange(event) {
   localStorage.setItem("sc.workbuddyAutoExtract", toggle.checked ? "1" : "0");
   if (toggle.checked) {
     void maybeAutoExtractKnowledge(toggle.dataset.previewId || "");
+  }
+}
+
+async function savePreviewTargetNode(previewId, nodeId, select) {
+  const preview = state.data.previews.find((item) => item.id === previewId);
+  if (!preview || !nodeId) return;
+  const previous = preview.targetNodeId;
+  try {
+    await invoke("set_preview_target_node", {
+      request: { previewId, nodeId },
+    });
+    preview.targetNodeId = nodeId;
+  } catch (error) {
+    select.value =
+      state.data.nodes.find((node) => node.id === previous)?.id ||
+      state.selectedNodeId ||
+      state.data.nodes[0]?.id ||
+      "";
+    showToast(formatError(error), "error");
   }
 }
 
@@ -2127,29 +2274,30 @@ function openExportDialog() {
 
 async function downloadExport(format) {
   const node = selectedNode();
+  const button = modalRoot.querySelector(
+    `[data-action="export-format"][data-format="${format}"]`,
+  );
+  if (button) button.disabled = true;
+  const label =
+    format === "markdown" ? "Markdown" : format === "opml" ? "OPML" : "知识胶囊";
   try {
-    const documentData =
-      format === "capsule"
-        ? await invoke("export_knowledge_capsule", {
-            request: { nodeId: node?.id || null },
-          })
-        : await invoke("export_tree", {
-            request: { format, nodeId: node?.id || null },
-          });
-    const blob = new Blob([documentData.content], { type: documentData.mime });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = documentData.filename;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const result = await invoke("export_and_save", {
+      request: { format, nodeId: node?.id || null },
+    });
+    if (result.status === "cancelled") {
+      if (button) button.disabled = false;
+      showToast("已取消导出，文件没有写入");
+      return;
+    }
+    if (result.status === "failed") {
+      if (button) button.disabled = false;
+      showToast(result.message || "导出文件写入失败", "error");
+      return;
+    }
     closeModal();
-    const label =
-      format === "markdown" ? "Markdown" : format === "opml" ? "OPML" : "知识胶囊";
-    showToast(`已生成 ${label} 导出文件`, "success");
+    showToast(`已保存 ${label}：${result.path}`, "success");
   } catch (error) {
+    if (button) button.disabled = false;
     showToast(formatError(error), "error");
   }
 }
@@ -2162,6 +2310,64 @@ function showView(view) {
   searchResults.hidden = true;
   renderContent();
   document.getElementById("contentPane").scrollTop = 0;
+}
+
+function handleOcrImageError(event) {
+  const image = event.target;
+  if (!(image instanceof HTMLImageElement) || !image.classList.contains("ocr-page-image")) {
+    return;
+  }
+  const media = image.closest(".ocr-page-media");
+  const error = media?.querySelector(".ocr-page-image-error");
+  if (!error) return;
+  if (image.src.startsWith("blob:")) URL.revokeObjectURL(image.src);
+  image.hidden = true;
+  error.hidden = false;
+}
+
+function hydrateOcrPageImages() {
+  modalRoot.querySelectorAll(".ocr-page-image[data-preview-id]").forEach((image) => {
+    void loadOcrPageImage(image);
+  });
+}
+
+const pendingOcrObjectUrls = new Set();
+
+function revokeOcrObjectUrl(url) {
+  if (pendingOcrObjectUrls.delete(url)) URL.revokeObjectURL(url);
+}
+
+async function loadOcrPageImage(image) {
+  const previewId = image.dataset.previewId || "";
+  const pageNumber = Number(image.dataset.pageNumber);
+  const media = image.closest(".ocr-page-media");
+  const error = media?.querySelector(".ocr-page-image-error");
+  if (!previewId || !Number.isInteger(pageNumber) || pageNumber <= 0) return;
+  try {
+    const buffer = await invoke("ocr_page_asset", {
+      request: { previewId, pageNumber },
+    });
+    if (!image.isConnected) return;
+    const url = URL.createObjectURL(new Blob([buffer], { type: "image/jpeg" }));
+    pendingOcrObjectUrls.add(url);
+    image.addEventListener("load", () => revokeOcrObjectUrl(url), { once: true });
+    image.addEventListener("error", () => revokeOcrObjectUrl(url), { once: true });
+    image.src = url;
+    image.hidden = false;
+    if (error) error.hidden = true;
+  } catch {
+    if (image.src.startsWith("blob:")) revokeOcrObjectUrl(image.src);
+    image.removeAttribute("src");
+    image.hidden = true;
+    if (error) error.hidden = false;
+  }
+}
+
+function retryOcrImage(button) {
+  const media = button.closest(".ocr-page-media");
+  const image = media?.querySelector(".ocr-page-image");
+  if (!image) return;
+  void loadOcrPageImage(image);
 }
 
 function selectNode(nodeId) {
@@ -2348,10 +2554,15 @@ function openPreview(previewId) {
     state.workbuddySuggestedNodes = [];
     state.workbuddySuggestedPreviewId = previewId;
   }
+  const preferredNodeId =
+    state.data.nodes.find((node) => node.id === preview.targetNodeId)?.id ||
+    state.data.nodes.find((node) => node.id === state.selectedNodeId)?.id ||
+    state.data.nodes[0]?.id ||
+    "";
   const options = state.data.nodes
     .map(
       (node) =>
-        `<option value="${escapeHtml(node.id)}" ${node.id === state.selectedNodeId ? "selected" : ""}>${"　".repeat(Math.max(0, node.depth - 1))}${escapeHtml(node.title)}</option>`,
+        `<option value="${escapeHtml(node.id)}" ${node.id === preferredNodeId ? "selected" : ""}>${"　".repeat(Math.max(0, node.depth - 1))}${escapeHtml(node.title)}</option>`,
     )
     .join("");
   const modelOptions = state.workbuddy.connected && state.workbuddyModels.length
@@ -2468,6 +2679,7 @@ function openPreview(previewId) {
                             <span class="candidate-heading">
                               <strong>${typeMeta(candidate.kpType).label} · ${escapeHtml(candidate.canonicalName)}</strong>
                               <em class="candidate-quality ${candidateReady(candidate) ? "" : quality.className}">${quality.label} · ${Number(candidate.qualityScore ?? candidate.confidence ?? 0)} 分</em>
+                              ${(candidate.signals || []).includes("near_duplicate_merged") ? `<em class="candidate-quality">近义候选已合并</em>` : ""}
                             </span>
                             <p>${escapeHtml(candidate.definition)}</p>
                             <small>依据：${escapeHtml(truncate(candidate.quote, 180))}</small>
@@ -2486,7 +2698,7 @@ function openPreview(previewId) {
           ${analysisPanel}
           <div class="form-field">
             <label for="previewNode">挂载到节点</label>
-            <select id="previewNode">${options}</select>
+            <select id="previewNode" data-preview-id="${escapeHtml(preview.id)}">${options}</select>
           </div>
         </div>
         <footer class="modal-actions">
@@ -2504,6 +2716,7 @@ function openPreview(previewId) {
       void maybeAutoExtractKnowledge(preview.id);
     }
   }
+  hydrateOcrPageImages();
 }
 
 function openCandidateEditor(previewId, candidateId) {
@@ -3012,11 +3225,13 @@ async function saveKnowledgeEditor() {
 
 async function restoreKnowledgeRevision(revisionId) {
   try {
-    state.data = await invoke("restore_knowledge_revision", {
+    const result = await invoke("restore_knowledge_revision", {
       request: { revisionId },
     });
+    state.data = result.snapshot;
     state.selectedNodeId = state.data.selectedNodeId;
     renderAll();
+    openKnowledgeDetail(result.knowledgeId);
     showToast("历史修订已恢复，并生成新的恢复记录", "success");
   } catch (error) {
     showToast(formatError(error), "error");
@@ -3211,7 +3426,11 @@ async function submitAgent(event) {
   const selected = selectedNode();
   if (!selected) return;
   const modeSelect = document.getElementById("agentMode");
-  const inboxWrite = isInboxWriteIntent(text);
+  const intent = state.agentIntent;
+  state.agentIntent = "";
+  const inboxWrite =
+    intent === "organize_inbox" ||
+    (!intent && isInboxWriteIntent(text));
   if (inboxWrite && modeSelect) modeSelect.value = "local";
   state.messages.push({ role: "user", text });
   agentInput.value = "";
@@ -3238,6 +3457,7 @@ async function submitAgent(event) {
     return;
   }
   state.agentBusy = true;
+  startAgentProgress();
   renderAgentMessages();
   try {
     const result = await invoke("run_agent", {
@@ -3245,6 +3465,7 @@ async function submitAgent(event) {
         goal: text,
         selectedNodeId: selected.id,
         mode: modeSelect?.value || "auto",
+        intent: intent || null,
       },
     });
     state.messages.push({ role: "assistant", result });
@@ -3259,8 +3480,54 @@ async function submitAgent(event) {
       },
     });
   } finally {
+    stopAgentProgress();
     state.agentBusy = false;
     renderAgentMessages();
+  }
+}
+
+function startAgentProgress() {
+  stopAgentProgress();
+  state.agentRun = {
+    runId: "pending",
+    phase: "starting",
+    role: "协调员",
+    label: "正在启动 Agent 任务",
+    elapsedMs: 0,
+    startedAtMs: Date.now(),
+    cancelRequested: false,
+  };
+  state.agentProgressTimer = window.setInterval(() => {
+    if (!state.agentRun) return;
+    state.agentRun.elapsedMs = Date.now() - state.agentRun.startedAtMs;
+    renderAgentMessages();
+  }, 500);
+}
+
+function stopAgentProgress() {
+  if (state.agentProgressTimer) {
+    window.clearInterval(state.agentProgressTimer);
+    state.agentProgressTimer = null;
+  }
+  state.agentRun = null;
+}
+
+async function cancelAgentRun() {
+  const runId = state.agentRun?.runId;
+  if (!runId || runId === "pending" || state.agentRun?.cancelRequested) return;
+  state.agentRun.cancelRequested = true;
+  state.agentRun.label = "正在停止任务，等待后端确认…";
+  renderAgentMessages();
+  try {
+    const cancelled = await invoke("agent_cancel", {
+      request: { runId },
+    });
+    if (!cancelled) showToast("该 Agent 任务已经结束");
+  } catch (error) {
+    state.agentRun.cancelRequested = false;
+    state.agentRun.label = "停止请求失败，任务仍在运行";
+    renderAgentMessages();
+    showToast(formatError(error), "error");
   }
 }
 
@@ -3823,15 +4090,16 @@ async function openLlmSettings() {
 function renderWorkBuddySettings() {
   const account = state.workbuddy || {};
   const profile = state.workbuddyProfile;
+  const taskAvailable = Boolean(account.capabilities?.tasks?.available);
   const nickname =
     profile?.nickname ||
     profile?.data?.nickname ||
     profile?.user?.nickname ||
     (account.connected ? "WorkBuddy 账号已连接" : "尚未连接账号");
   const result = state.workbuddyResult
-    ? `<pre class="workbuddy-result">${escapeHtml(
-        JSON.stringify(state.workbuddyResult, null, 2),
-      )}</pre>`
+    ? `<div class="workbuddy-result">${escapeHtml(
+        formatWorkBuddyResult(state.workbuddyResult),
+      )}</div>`
     : "";
   const qr = state.workbuddyQr;
   const qrPanel =
@@ -3863,6 +4131,7 @@ function renderWorkBuddySettings() {
         <p>${escapeHtml(account.message || "")}</p>
       </div>
     </div>
+    ${renderWorkBuddyCapabilities(account)}
     ${
       account.connected
         ? `<div class="form-field">
@@ -3913,15 +4182,15 @@ function renderWorkBuddySettings() {
               <textarea id="workbuddyTaskPrompt" maxlength="12000" placeholder="描述要交给 WorkBuddy 云端执行的任务。任务费用由 WorkBuddy 账户按其规则结算。"></textarea>
             </div>
             <div class="llm-actions">
-              <button class="button primary" type="button" data-action="create-workbuddy-task">${icon("sparkles")}创建云端任务</button>
-              <button class="button" type="button" data-action="list-workbuddy-tasks">${icon("refresh")}刷新任务列表</button>
+              <button class="button primary" type="button" data-action="create-workbuddy-task" ${taskAvailable ? "" : "disabled"}>${icon("sparkles")}创建云端任务</button>
+              <button class="button" type="button" data-action="list-workbuddy-tasks" ${taskAvailable ? "" : "disabled"}>${icon("refresh")}刷新任务列表</button>
             </div>
             <div class="workbuddy-inline">
               <div class="form-field">
                 <label for="workbuddyTaskId">任务 ID</label>
                 <input id="workbuddyTaskId" type="text" inputmode="numeric" placeholder="输入列表中的任务 ID">
               </div>
-              <button class="button" type="button" data-action="get-workbuddy-task">${icon("search")}查询任务</button>
+              <button class="button" type="button" data-action="get-workbuddy-task" ${taskAvailable ? "" : "disabled"}>${icon("search")}查询任务</button>
             </div>
             <div class="workbuddy-inline">
               <div class="form-field">
@@ -3936,6 +4205,46 @@ function renderWorkBuddySettings() {
         : ""
     }
   `;
+}
+
+function renderWorkBuddyCapabilities(account) {
+  const capabilities = account.capabilities || {};
+  const items = [
+    ["chat", "模型对话", capabilities.chat],
+    ["material", "资料提取", capabilities.material],
+    ["tasks", "云端任务", capabilities.tasks],
+    ["credits", "积分操作", capabilities.credits],
+  ];
+  return `<div class="workbuddy-capabilities" aria-label="WorkBuddy 能力状态">
+    ${items
+      .map(([key, label, capability]) => {
+        const stateLabel = capability?.available
+          ? "可用"
+          : capability?.status === "limited"
+            ? "部分可用"
+            : capability?.status === "requires_login"
+              ? "需登录"
+              : "不可用";
+        return `<article class="workbuddy-capability ${capability?.available ? "available" : ""}" data-capability="${key}">
+          <div><strong>${label}</strong><span>${stateLabel}</span></div>
+          <p>${escapeHtml(capability?.message || "等待能力检查")}</p>
+        </article>`;
+      })
+      .join("")}
+  </div>`;
+}
+
+function formatWorkBuddyResult(value) {
+  if (!value || typeof value !== "object") return String(value || "");
+  const task = value.task || value.data?.task || value.data || {};
+  const taskId = task.id || task.taskId || value.taskId || value.task_id;
+  const status = task.status || value.status;
+  const message = value.message || value.data?.message;
+  return [
+    message,
+    taskId ? `任务 ID：${taskId}` : "",
+    status ? `状态：${status}` : "",
+  ].filter(Boolean).join(" · ") || "WorkBuddy 请求已完成，请刷新列表查看最新状态。";
 }
 
 function renderWorkBuddyQr(modules) {
@@ -4132,7 +4441,18 @@ async function refreshWorkBuddyProfile() {
   }
 }
 
+function ensureWorkBuddyTasksAvailable() {
+  const capability = state.workbuddy?.capabilities?.tasks;
+  if (capability?.available) return true;
+  showToast(
+    capability?.message || "当前 WorkBuddy 授权不支持云端任务，请重新授权后重试",
+    "error",
+  );
+  return false;
+}
+
 async function createWorkBuddyTask() {
+  if (!ensureWorkBuddyTasksAvailable()) return;
   const button = modalRoot.querySelector("[data-action='create-workbuddy-task']");
   const prompt = document.getElementById("workbuddyTaskPrompt")?.value.trim() || "";
   const name = document.getElementById("workbuddyTaskName")?.value.trim() || null;
@@ -4160,6 +4480,7 @@ async function createWorkBuddyTask() {
 }
 
 async function listWorkBuddyTasks() {
+  if (!ensureWorkBuddyTasksAvailable()) return;
   const button = modalRoot.querySelector("[data-action='list-workbuddy-tasks']");
   if (button) button.disabled = true;
   try {
@@ -4176,6 +4497,7 @@ async function listWorkBuddyTasks() {
 }
 
 async function getWorkBuddyTask() {
+  if (!ensureWorkBuddyTasksAvailable()) return;
   const button = modalRoot.querySelector("[data-action='get-workbuddy-task']");
   const taskId = document.getElementById("workbuddyTaskId")?.value.trim() || "";
   if (!taskId) {
@@ -4575,6 +4897,8 @@ async function copyIngestValue(value) {
 
 function closeModal() {
   modalRoot.innerHTML = "";
+  for (const url of pendingOcrObjectUrls) URL.revokeObjectURL(url);
+  pendingOcrObjectUrls.clear();
 }
 
 function showToast(message, type = "") {

@@ -22,6 +22,137 @@ pub struct WorkBuddyStatus {
     pub connected: bool,
     pub balance_available: bool,
     pub message: String,
+    pub capabilities: WorkBuddyCapabilities,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkBuddyCapabilities {
+    pub chat: WorkBuddyCapability,
+    pub material: WorkBuddyCapability,
+    pub tasks: WorkBuddyCapability,
+    pub credits: WorkBuddyCapability,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkBuddyCapability {
+    pub status: String,
+    pub available: bool,
+    pub message: String,
+    pub suggested_action: Option<String>,
+}
+
+impl WorkBuddyCapabilities {
+    pub fn disconnected() -> Self {
+        let unavailable = || WorkBuddyCapability {
+            status: "requires_login".to_owned(),
+            available: false,
+            message: "登录 WorkBuddy 后可检查此能力".to_owned(),
+            suggested_action: Some("login".to_owned()),
+        };
+        Self {
+            chat: unavailable(),
+            material: unavailable(),
+            tasks: unavailable(),
+            credits: WorkBuddyCapability {
+                status: "limited".to_owned(),
+                available: false,
+                message: "公开 API 不提供实时积分余额".to_owned(),
+                suggested_action: Some("open_workbuddy_account".to_owned()),
+            },
+        }
+    }
+
+    pub fn connected(
+        chat_available: bool,
+        material_available: bool,
+        task_result: Result<(), String>,
+    ) -> Self {
+        let chat = capability_from_support(
+            chat_available,
+            "模型对话可用",
+            "当前授权或服务端能力不支持模型对话",
+        );
+        let material = capability_from_support(
+            material_available,
+            "资料提取与分析可用",
+            "当前授权或服务端能力不支持资料提取",
+        );
+        let tasks = match task_result {
+            Ok(()) => WorkBuddyCapability {
+                status: "available".to_owned(),
+                available: true,
+                message: "云端任务列表读取成功".to_owned(),
+                suggested_action: None,
+            },
+            Err(error) => WorkBuddyCapability {
+                status: "unavailable".to_owned(),
+                available: false,
+                message: error,
+                suggested_action: Some("reauthorize".to_owned()),
+            },
+        };
+        Self {
+            chat,
+            material,
+            tasks,
+            credits: WorkBuddyCapability {
+                status: "limited".to_owned(),
+                available: false,
+                message: "公开 API 不提供余额或消费流水；可在官方账户核对，兑换请求仍可提交"
+                    .to_owned(),
+                suggested_action: Some("open_workbuddy_account".to_owned()),
+            },
+        }
+    }
+
+    pub fn compatible_api() -> Self {
+        let available = || WorkBuddyCapability {
+            status: "available".to_owned(),
+            available: true,
+            message: "兼容 API 通道可用".to_owned(),
+            suggested_action: None,
+        };
+        Self {
+            chat: available(),
+            material: available(),
+            tasks: WorkBuddyCapability {
+                status: "requires_workbuddy".to_owned(),
+                available: false,
+                message: "云端任务仅在 WorkBuddy 通道提供".to_owned(),
+                suggested_action: Some("login".to_owned()),
+            },
+            credits: WorkBuddyCapability {
+                status: "requires_workbuddy".to_owned(),
+                available: false,
+                message: "积分与兑换仅在 WorkBuddy 通道提供".to_owned(),
+                suggested_action: Some("login".to_owned()),
+            },
+        }
+    }
+}
+
+fn capability_from_support(
+    available: bool,
+    available_message: &str,
+    unavailable_message: &str,
+) -> WorkBuddyCapability {
+    WorkBuddyCapability {
+        status: if available {
+            "available"
+        } else {
+            "unavailable"
+        }
+        .to_owned(),
+        available,
+        message: if available {
+            available_message.to_owned()
+        } else {
+            unavailable_message.to_owned()
+        },
+        suggested_action: (!available).then(|| "retry".to_owned()),
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -106,6 +237,7 @@ pub fn public_status(config: &WorkBuddyConfigRecord) -> WorkBuddyStatus {
         connected,
         balance_available: false,
         message,
+        capabilities: WorkBuddyCapabilities::disconnected(),
     }
 }
 
@@ -750,15 +882,32 @@ async fn request_with_timeout(
         return Err("WorkBuddy 登录已失效，请重新连接账号".to_owned());
     }
     if !status.is_success() {
-        return Err(format!(
-            "WorkBuddy 请求 HTTP {}：{}",
-            status.as_u16(),
-            truncate(&text, 300)
-        ));
+        return Err(classify_broker_error(status));
     }
     let value =
         serde_json::from_str(&text).map_err(|error| format!("WorkBuddy 响应格式无效：{error}"))?;
     Ok(sanitize_response(value))
+}
+
+fn classify_broker_error(status: StatusCode) -> String {
+    match status {
+        StatusCode::FORBIDDEN => {
+            "WorkBuddy 当前授权缺少此操作的权限，请重新授权或联系账号管理员".to_owned()
+        }
+        StatusCode::NOT_FOUND => "WorkBuddy 当前服务不提供此能力，请更新后台服务后重试".to_owned(),
+        StatusCode::CONFLICT => "WorkBuddy 数据状态冲突，请刷新后重试".to_owned(),
+        StatusCode::TOO_MANY_REQUESTS => "WorkBuddy 请求过于频繁，请稍后重试".to_owned(),
+        StatusCode::NOT_IMPLEMENTED => {
+            "当前 WorkBuddy 插件权限不支持此能力，请重新授权或联系账号管理员".to_owned()
+        }
+        StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT => {
+            "WorkBuddy 服务暂时不可用，请稍后重试".to_owned()
+        }
+        status if status.is_client_error() => {
+            "WorkBuddy 请求参数或账号状态不受支持，请检查当前账号后重试".to_owned()
+        }
+        _ => "WorkBuddy 服务响应失败，请稍后重试".to_owned(),
+    }
 }
 
 fn open_browser(url: &str) -> Result<(), String> {
@@ -874,5 +1023,26 @@ mod tests {
         assert!(sanitized["items"][0].get("refresh_token").is_none());
         assert_eq!(sanitized["nested"]["safe"], "visible");
         assert_eq!(sanitized["items"][0]["status"], "working");
+    }
+
+    #[test]
+    fn unsupported_capability_error_is_user_facing_without_raw_json() {
+        let message = classify_broker_error(StatusCode::NOT_IMPLEMENTED);
+        assert!(message.contains("插件权限不支持"));
+        assert!(!message.contains("HTTP"));
+        assert!(!message.contains('{'));
+        assert!(!message.contains('}'));
+    }
+
+    #[test]
+    fn capability_matrix_separates_chat_material_tasks_and_credits() {
+        let capabilities =
+            WorkBuddyCapabilities::connected(true, true, Err("云端任务权限不足".to_owned()));
+        assert!(capabilities.chat.available);
+        assert!(capabilities.material.available);
+        assert!(!capabilities.tasks.available);
+        assert_eq!(capabilities.tasks.message, "云端任务权限不足");
+        assert_eq!(capabilities.credits.status, "limited");
+        assert!(!capabilities.credits.available);
     }
 }

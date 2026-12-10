@@ -199,6 +199,79 @@ class TestRepoHygiene(unittest.TestCase):
             ok, evidence, details = check_repo_hygiene.check_forbidden_artifacts(root)
             self.assertFalse(ok)
 
+    # --- .git 元数据健壮性（T19）：目录与 worktree 指针文件都必须通过 ---
+
+    def _assert_all_checks_pass(self, root):
+        for name, check_fn, (ok, evidence, details) in check_repo_hygiene.run_checks(root):
+            self.assertTrue(ok, f"{name}: {evidence} {details}")
+
+    def test_git_directory_is_ignored(self):
+        with support.temp_repo() as root:
+            support.write(root / ".git/HEAD", "ref: refs/heads/main\n")
+            support.write(root / ".git/config", "[core]\n")
+            self._assert_all_checks_pass(root)
+            self.assertNotIn(".git", check_repo_hygiene.iter_files(root))
+
+    def test_git_pointer_file_is_ignored(self):
+        """Orca/git worktree 的 `.git` 是指针文件，不是目录。"""
+        with support.temp_repo() as root:
+            (
+                root / ".git"
+            ).write_text("gitdir: F:/repo/.git/worktrees/2788-4746d631\n", encoding="utf-8")
+            self._assert_all_checks_pass(root)
+            self.assertNotIn(".git", check_repo_hygiene.iter_files(root))
+
+    def test_git_pointer_with_abs_path_is_ignored(self):
+        """.git 指针里的类 Unix 绝对路径不得触发“绝对路径”门禁。"""
+        with support.temp_repo() as root:
+            marker = "/" + "home/" + "runner/repo/.git/worktrees/wt"
+            (root / ".git").write_text(f"gitdir: {marker}\n", encoding="utf-8")
+            self._assert_all_checks_pass(root)
+
+    def test_nested_git_pointer_file_is_ignored(self):
+        with support.temp_repo() as root:
+            support.write(root / "apps/desktop/.git", "gitdir: ../../ .git/modules/apps\n")
+            self.assertNotIn("apps/desktop/.git", check_repo_hygiene.iter_files(root))
+            self._assert_all_checks_pass(root)
+
+    def test_malformed_git_pointer_is_tolerated(self):
+        with support.temp_repo() as root:
+            (root / ".git").write_text("", encoding="utf-8")
+            self._assert_all_checks_pass(root)
+
+    def test_git_pointer_does_not_mask_other_violations(self):
+        with support.temp_repo() as root:
+            (root / ".git").write_text("gitdir: x\n", encoding="utf-8")
+            support.write(root / "scripts/x.sh", "echo x\n")
+            ok, evidence, details = check_repo_hygiene.check_file_whitelist(root)
+            self.assertFalse(ok)
+            text = "\n".join(details)
+            self.assertIn("scripts/x.sh", text)
+            self.assertNotIn(".git ::", text)
+
+    def test_git_metadata_exclusion_keeps_git_files(self):
+        """.gitignore/.gitattributes 不是 `.git`，必须继续被扫描与放行。"""
+        with support.temp_repo() as root:
+            (root / ".git").write_text("gitdir: x\n", encoding="utf-8")
+            files = check_repo_hygiene.iter_files(root)
+            self.assertIn(".gitignore", files)
+            self.assertIn(".gitattributes", files)
+            self._assert_all_checks_pass(root)
+
+    def test_plain_git_file_at_any_depth_is_ignored(self):
+        """非 VCS 位置的普通 `.git` 文件（不是 gitdir 指针）也按 basename 跳过。
+
+        T12 有条件通过条件：锁定“任意深度按 basename 跳过”的语义，
+        不依赖文件内容是否为 `gitdir:` 指针，也不依赖是否为空文件。
+        """
+        with support.temp_repo() as root:
+            support.write(root / "apps/desktop/.git", "not a gitdir pointer\n")
+            self.assertNotIn("apps/desktop/.git", check_repo_hygiene.iter_files(root))
+            self._assert_all_checks_pass(root)
+            support.write(root / "scripts/.git", "")
+            self.assertNotIn("scripts/.git", check_repo_hygiene.iter_files(root))
+            self._assert_all_checks_pass(root)
+
 
 if __name__ == "__main__":
     unittest.main()

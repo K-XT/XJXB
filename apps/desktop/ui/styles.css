@@ -1807,6 +1807,65 @@ svg {
   animation-delay: 0.32s;
 }
 
+.agent-progress-card {
+  width: min(360px, 88%);
+}
+
+.agent-progress-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+}
+
+.agent-progress-head strong {
+  color: var(--text-primary);
+  font-size: 11px;
+}
+
+.agent-progress-head span {
+  color: var(--text-tertiary);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 10px;
+}
+
+.agent-progress-card p {
+  margin-top: 4px;
+}
+
+.agent-progress-track {
+  position: relative;
+  height: 3px;
+  margin-top: 9px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+}
+
+.agent-progress-track span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 38%;
+  border-radius: inherit;
+  background: var(--accent);
+  animation: agent-progress-slide 1.25s var(--ease) infinite;
+}
+
+.agent-cancel {
+  margin-top: 9px;
+}
+
+@keyframes agent-progress-slide {
+  from {
+    transform: translateX(-110%);
+  }
+
+  to {
+    transform: translateX(290%);
+  }
+}
+
 .quick-prompts {
   display: flex;
   gap: 6px;
@@ -2147,6 +2206,13 @@ svg {
   margin-top: 8px;
 }
 
+.inbox-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
 .ocr-inline-status {
   margin-top: 8px;
   color: var(--warn-ink);
@@ -2188,6 +2254,13 @@ svg {
   margin-top: 10px;
 }
 
+.ocr-page-media {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+}
+
 .ocr-page-image {
   width: 100%;
   max-height: 320px;
@@ -2195,6 +2268,46 @@ svg {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
   background: white;
+}
+
+.ocr-page-image-error {
+  display: grid;
+  gap: 8px;
+  min-height: 140px;
+  align-content: center;
+  padding: 14px;
+  border: 1px dashed var(--warn);
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft);
+}
+
+.ocr-page-image-error[hidden] {
+  display: none;
+}
+
+.ocr-page-image-error strong {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--warn-ink);
+}
+
+.ocr-page-image-error p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.ocr-page-image-error code {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ocr-page-image-error .button {
+  justify-self: start;
 }
 
 .ocr-block-list {
@@ -2726,6 +2839,53 @@ svg {
   background: var(--danger-soft);
 }
 
+.workbuddy-capabilities {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(120px, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.workbuddy-capability {
+  padding: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+}
+
+.workbuddy-capability.available {
+  border-color: var(--success);
+  background: var(--success-soft);
+}
+
+.workbuddy-capability div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: center;
+}
+
+.workbuddy-capability strong {
+  color: var(--text-primary);
+  font-size: 10px;
+}
+
+.workbuddy-capability span {
+  color: var(--text-tertiary);
+  font-size: 9px;
+}
+
+.workbuddy-capability.available span {
+  color: var(--success-ink);
+}
+
+.workbuddy-capability p {
+  margin: 6px 0 0;
+  color: var(--text-secondary);
+  font-size: 9px;
+  line-height: 1.5;
+}
+
 .workbuddy-result {
   max-height: 280px;
   margin: 14px 0 0;
@@ -2735,7 +2895,8 @@ svg {
   border-radius: var(--radius-sm);
   color: var(--text-secondary);
   background: var(--bg-surface);
-  font: 11px/1.55 "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

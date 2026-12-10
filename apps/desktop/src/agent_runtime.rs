@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use sc_agent::{
@@ -10,6 +13,7 @@ use sc_index::api::{Index, IndexDoc, Query};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::agent_progress::AgentRunControl;
 use crate::agent_smart::knowledge_context;
 use crate::llm::{ChatMessage, LlmBackend, complete_with_backend};
 use crate::model::{
@@ -59,20 +63,34 @@ impl OwnedLlmBackend {
         messages: Vec<ChatMessage>,
         response_json: bool,
         max_tokens: u32,
+        control: &AgentRunControl,
     ) -> Result<String, String> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|error| format!("无法创建 Agent 模型运行时：{error}"))?;
         runtime.block_on(async {
-            match self {
-                Self::OpenAi { config, key } => {
-                    let backend = LlmBackend::OpenAi { config, key };
-                    complete_with_backend(&backend, messages, response_json, max_tokens).await
+            let completion = async {
+                match self {
+                    Self::OpenAi { config, key } => {
+                        let backend = LlmBackend::OpenAi { config, key };
+                        complete_with_backend(&backend, messages, response_json, max_tokens).await
+                    }
+                    Self::WorkBuddy { broker_url, model } => {
+                        let backend = LlmBackend::WorkBuddy { broker_url, model };
+                        complete_with_backend(&backend, messages, response_json, max_tokens).await
+                    }
                 }
-                Self::WorkBuddy { broker_url, model } => {
-                    let backend = LlmBackend::WorkBuddy { broker_url, model };
-                    complete_with_backend(&backend, messages, response_json, max_tokens).await
+            };
+            tokio::pin!(completion);
+            loop {
+                tokio::select! {
+                    result = &mut completion => return result,
+                    _ = tokio::time::sleep(Duration::from_millis(100)) => {
+                        if control.is_cancelled() {
+                            return Err("agent.cancelled: 用户已停止当前任务".to_owned());
+                        }
+                    }
                 }
             }
         })
@@ -113,6 +131,7 @@ struct ModelGateway {
     observations: Vec<String>,
     final_answer: Arc<Mutex<Option<String>>>,
     warning: Arc<Mutex<Option<String>>>,
+    control: AgentRunControl,
 }
 
 impl GatewayPort for ModelGateway {
@@ -173,6 +192,7 @@ impl GatewayPort for ModelGateway {
                 ],
                 true,
                 700,
+                &self.control,
             )
             .map_err(upstream_error)?;
         let action: ModelAction = parse_json(&output).map_err(upstream_error)?;
@@ -207,6 +227,8 @@ impl GatewayPort for ModelGateway {
 
 impl ModelGateway {
     fn plan(&self, goal: &str) -> Result<GatewayReply, AgentError> {
+        self.control
+            .emit("planning", "计划器", "正在拆解任务与选择工具", "running");
         let output = self
             .backend
             .complete_blocking(
@@ -222,6 +244,7 @@ impl ModelGateway {
                 ],
                 true,
                 1_000,
+                &self.control,
             )
             .map_err(upstream_error)?;
         let plan: ModelPlan = parse_json(&output).map_err(upstream_error)?;
@@ -256,6 +279,8 @@ impl ModelGateway {
     }
 
     fn finish_answer(&self, goal: &str) -> Result<String, String> {
+        self.control
+            .emit("answering", "协调员", "正在汇总工具结果", "running");
         let observations = if self.observations.is_empty() {
             "无可用工具结果；必须明确说明资料不足。".to_owned()
         } else {
@@ -275,6 +300,7 @@ impl ModelGateway {
             ],
             false,
             2_800,
+            &self.control,
         )
     }
 }
@@ -355,11 +381,11 @@ impl ClockPort for DeadlineClock {
     }
 }
 
-struct NeverCancelled;
+struct AtomicCancel(Arc<AtomicBool>);
 
-impl CancelSignal for NeverCancelled {
+impl CancelSignal for AtomicCancel {
     fn is_cancelled(&self) -> bool {
-        false
+        self.0.load(Ordering::Relaxed)
     }
 }
 
@@ -369,6 +395,8 @@ pub fn run_tool_agent(
     mode: &str,
     data: &StoreData,
     backend: OwnedLlmBackend,
+    run_id: String,
+    control: AgentRunControl,
 ) -> Result<AgentRunResponse, String> {
     let goal = goal.trim();
     if goal.is_empty() {
@@ -376,7 +404,6 @@ pub fn run_tool_agent(
     }
     let context = knowledge_context(data, selected_node_id, goal);
     let style_instruction = agent_instruction(&data.response_style);
-    let run_id = new_id("run");
     let plan_id = new_id("plan");
     let final_answer = Arc::new(Mutex::new(None));
     let warning = Arc::new(Mutex::new(None));
@@ -388,6 +415,7 @@ pub fn run_tool_agent(
         observations: Vec::new(),
         final_answer: Arc::clone(&final_answer),
         warning: Arc::clone(&warning),
+        control: control.clone(),
     };
     let mut tools = KnowledgeTools {
         data,
@@ -399,7 +427,7 @@ pub fn run_tool_agent(
     let clock = DeadlineClock {
         deadline: Instant::now() + Duration::from_secs(AGENT_TIMEOUT_SECONDS),
     };
-    let cancel = NeverCancelled;
+    let cancel = AtomicCancel(control.cancellation());
     let mut ports = PortSet {
         gateway: &mut gateway,
         tools: &mut tools,
@@ -425,6 +453,10 @@ pub fn run_tool_agent(
     let trace = match outcome {
         AgentOutcome::Ok(trace) => trace,
         AgentOutcome::Err(error) => {
+            if control.is_cancelled() {
+                control.emit("cancelled", "系统", "任务已停止", "cancelled");
+                return Ok(cancelled_response(&control, mode));
+            }
             return Err(format!(
                 "{}：{}",
                 error.code,
@@ -495,6 +527,22 @@ pub fn run_tool_agent(
             .into_iter()
             .collect(),
     })
+}
+
+fn cancelled_response(control: &AgentRunControl, mode: &str) -> AgentRunResponse {
+    control.emit("cancelled", "系统", "任务已停止，未写入知识库", "cancelled");
+    AgentRunResponse {
+        run_id: control.run_id().to_owned(),
+        state: "cancelled".to_owned(),
+        termination: "Cancelled".to_owned(),
+        summary: "任务已停止。当前实现会停止本地等待与后续工具步骤；已发给云端模型的请求可能仍在上游完成，但不会写回知识库。".to_owned(),
+        plan: Vec::new(),
+        steps: Vec::new(),
+        can_apply: false,
+        apply_label: String::new(),
+        mode: mode.to_owned(),
+        warnings: Vec::new(),
+    }
 }
 
 fn search_detail(data: &StoreData, query: &str) -> String {
@@ -796,6 +844,11 @@ mod tests {
         ];
         let (base_url, server) = mock_model_server(responses);
         let data = data_with_knowledge();
+        let control = AgentRunControl::new(
+            "run-tool-test".to_owned(),
+            Arc::new(AtomicBool::new(false)),
+            None,
+        );
         let result = tauri::async_runtime::block_on(async move {
             tauri::async_runtime::spawn_blocking(move || {
                 run_tool_agent(
@@ -810,6 +863,8 @@ mod tests {
                         },
                         key: "test-key".to_owned(),
                     },
+                    "run-tool-test".to_owned(),
+                    control,
                 )
             })
             .await

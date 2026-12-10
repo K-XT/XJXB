@@ -34,10 +34,10 @@ impl Default for KpExtractOptions {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[rustfmt::skip]
-pub enum KpSignal { Heading, Definition, Alias, ListRun, CodeBlock, Formula, DifficultyBoost, DifficultyReduce, TypeDefaulted, }
+pub enum KpSignal { Heading, Definition, Alias, ListRun, CodeBlock, Formula, DifficultyBoost, DifficultyReduce, TypeDefaulted, NearDuplicateMerged, }
 impl KpSignal {
     #[rustfmt::skip]
-    pub fn as_str(self) -> &'static str { match self { Self::Heading => "heading", Self::Definition => "definition", Self::Alias => "alias", Self::ListRun => "list_run", Self::CodeBlock => "code_block", Self::Formula => "formula", Self::DifficultyBoost => "difficulty_boost", Self::DifficultyReduce => "difficulty_reduce", Self::TypeDefaulted => "type_defaulted", } }
+    pub fn as_str(self) -> &'static str { match self { Self::Heading => "heading", Self::Definition => "definition", Self::Alias => "alias", Self::ListRun => "list_run", Self::CodeBlock => "code_block", Self::Formula => "formula", Self::DifficultyBoost => "difficulty_boost", Self::DifficultyReduce => "difficulty_reduce", Self::TypeDefaulted => "type_defaulted", Self::NearDuplicateMerged => "near_duplicate_merged", } }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

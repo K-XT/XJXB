@@ -54,11 +54,11 @@ pub fn extract_image(
     asset_root: &Path,
 ) -> Result<OcrDocument, String> {
     let run_id = new_ocr_id();
-    let asset_dir = asset_root.join(&run_id);
-    let source_asset_path = save_original_asset(&asset_dir, file_name, bytes)?;
+    let (pages_dir, originals_dir) = layout_dirs(asset_root, &run_id);
+    let source_asset_path = save_original_asset(&originals_dir, file_name, bytes)?;
     let (mut page, blocks, preview_bytes, language) =
         recognize_page(bytes, 1, OCR_RENDER_DPI, "scanned_image")?;
-    page.preview_asset_path = save_page_asset(&asset_dir, 1, &preview_bytes)?;
+    page.preview_asset_path = save_page_asset(&pages_dir, &run_id, 1, &preview_bytes)?;
     let title = file_stem(file_name);
     assemble(
         title,
@@ -71,15 +71,22 @@ pub fn extract_image(
     )
 }
 
+fn layout_dirs(asset_root: &Path, run_id: &str) -> (PathBuf, PathBuf) {
+    (
+        asset_root.join("runs").join(run_id),
+        asset_root.join("originals").join(run_id),
+    )
+}
+
 pub fn extract_pdf(
     bytes: &[u8],
     file_name: &str,
     asset_root: &Path,
 ) -> Result<OcrDocument, String> {
     let run_id = new_ocr_id();
-    let asset_dir = asset_root.join(&run_id);
-    let source_asset_path = save_original_asset(&asset_dir, file_name, bytes)?;
-    let (pages, blocks, language) = render_pdf_pages(bytes, &asset_dir)?;
+    let (pages_dir, originals_dir) = layout_dirs(asset_root, &run_id);
+    let source_asset_path = save_original_asset(&originals_dir, file_name, bytes)?;
+    let (pages, blocks, language) = render_pdf_pages(bytes, &run_id, &pages_dir)?;
     let title = file_stem(file_name);
     assemble(
         title,
@@ -143,6 +150,7 @@ fn assemble(
 #[cfg(windows)]
 fn render_pdf_pages(
     bytes: &[u8],
+    run_id: &str,
     asset_dir: &Path,
 ) -> Result<(Vec<OcrPageRecord>, Vec<OcrBlockRecord>, String), String> {
     use windows::Data::Pdf::PdfDocument;
@@ -173,7 +181,7 @@ fn render_pdf_pages(
     let mut blocks = Vec::new();
     let mut language = String::new();
     for index in 0..count {
-        match render_one_pdf_page(&document, index, asset_dir) {
+        match render_one_pdf_page(&document, index, run_id, asset_dir) {
             Ok((page, mut page_blocks, detected_language)) => {
                 if language.is_empty() {
                     language = detected_language;
@@ -202,6 +210,7 @@ fn render_pdf_pages(
 fn render_one_pdf_page(
     document: &windows::Data::Pdf::PdfDocument,
     index: u32,
+    run_id: &str,
     asset_dir: &Path,
 ) -> Result<(OcrPageRecord, Vec<OcrBlockRecord>, String), String> {
     use windows::Data::Pdf::PdfPageRenderOptions;
@@ -249,13 +258,14 @@ fn render_one_pdf_page(
     let _ = page.Close();
     let (mut ocr_page, blocks, preview_bytes, language) =
         recognize_page(&png, index + 1, OCR_RENDER_DPI, "scanned_image")?;
-    ocr_page.preview_asset_path = save_page_asset(asset_dir, index + 1, &preview_bytes)?;
+    ocr_page.preview_asset_path = save_page_asset(asset_dir, run_id, index + 1, &preview_bytes)?;
     Ok((ocr_page, blocks, language))
 }
 
 #[cfg(not(windows))]
 fn render_pdf_pages(
     _bytes: &[u8],
+    _run_id: &str,
     _asset_dir: &Path,
 ) -> Result<(Vec<OcrPageRecord>, Vec<OcrBlockRecord>, String), String> {
     Err("ocr.engine_unavailable：当前平台未接入本地 OCR 引擎".to_owned())
@@ -491,13 +501,22 @@ fn read_stream(
     Ok(bytes)
 }
 
-fn save_page_asset(asset_dir: &Path, page_number: u32, bytes: &[u8]) -> Result<String, String> {
+fn asset_key(run_id: &str, page_number: u32) -> String {
+    format!("runs/{run_id}/page-{page_number}.jpg")
+}
+
+fn save_page_asset(
+    asset_dir: &Path,
+    run_id: &str,
+    page_number: u32,
+    bytes: &[u8],
+) -> Result<String, String> {
     fs::create_dir_all(asset_dir)
         .map_err(|error| format!("ocr.resource_limit：无法创建 OCR 页面目录：{error}"))?;
     let path: PathBuf = asset_dir.join(format!("page-{page_number}.jpg"));
     fs::write(&path, bytes)
         .map_err(|error| format!("ocr.resource_limit：无法保存 OCR 页面预览：{error}"))?;
-    Ok(path.display().to_string())
+    Ok(asset_key(run_id, page_number))
 }
 
 fn save_original_asset(asset_dir: &Path, file_name: &str, bytes: &[u8]) -> Result<String, String> {

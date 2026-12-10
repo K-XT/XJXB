@@ -34,6 +34,10 @@ use support::read_fixture;
 
 #[rustfmt::skip] #[test] fn tlk_merge_disabled_no_cross() { let options = KpExtractOptions { merge_duplicates: false, ..KpExtractOptions::default() }; match run(vec![h(1, "机器学习"), h(2, "机器学习")], options) { KpExtractOutcome::Ok(result) => assert_eq!(result.candidates.len(), 2), KpExtractOutcome::Err(error) => panic!("{}", error.code), } }
 
+#[rustfmt::skip] #[test] fn tlk_metadata_fields_are_not_candidates() { match run(vec![li("类型：Concept"), li("难度：3"), li("标签：特征值、矩阵")], KpExtractOptions::default()) { KpExtractOutcome::Ok(result) => assert!(result.candidates.is_empty()), KpExtractOutcome::Err(error) => panic!("{}", error.code), } }
+
+#[rustfmt::skip] #[test] fn tlk_merges_near_duplicate_formula_names() { match run(vec![p("称数列 aₙ 称为按顺序排列的数"), p("称数列 {a_n} 称为按顺序排列的数")], KpExtractOptions::default()) { KpExtractOutcome::Ok(result) => { assert_eq!(result.candidates.len(), 1); assert_eq!(result.stats.duplicates_merged, 1); assert!(result.candidates[0].signals.iter().any(|signal| signal.as_str() == "near_duplicate_merged")); } KpExtractOutcome::Err(error) => panic!("{}", error.code), } }
+
 #[rustfmt::skip] #[test] fn tlk_type_closed_mapping() { for kp_type in ["Concept", "Method", "Case", "Tool"] { assert!(kp_extract_validate_outputs(kp_type, 2).is_ok()); } assert!(kp_extract_validate_outputs("Fact", 2).is_err()); }
 
 #[rustfmt::skip] #[test] fn tlk_type_defaulted_visible() { match run(vec![h(2, "普通标题")], KpExtractOptions::default()) { KpExtractOutcome::Ok(result) => { assert!( result.candidates[0] .signals .iter() .any(|signal| signal.as_str() == "type_defaulted") ); assert!( result .warnings .warnings .iter() .any(|warning| warning.code == "kp.type_defaulted") ); } KpExtractOutcome::Err(error) => panic!("{}", error.code), } }

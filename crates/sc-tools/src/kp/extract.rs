@@ -78,6 +78,10 @@ fn draft_of(
     if matches!(source, CandidateSource::ListRun) && !text.contains(':') && !text.contains('：') {
         return None;
     }
+    let canonical = canonical.trim();
+    if canonical.is_empty() || is_metadata_fragment(canonical) {
+        return None;
+    }
     let canonical = normalize(canonical);
     if canonical.is_empty() {
         return None;
@@ -166,8 +170,9 @@ fn assemble(
         }
         if let Some(existing) = candidates
             .iter_mut()
-            .find(|value| value.canonical_name == candidate.canonical_name)
+            .find(|value| near_duplicate(value, &candidate))
         {
+            let exact_name = existing.canonical_name == candidate.canonical_name;
             existing.block_index = existing.block_index.min(candidate.block_index);
             for alias in candidate.aliases {
                 if !existing.aliases.contains(&alias) {
@@ -178,6 +183,9 @@ fn assemble(
                 if !existing.signals.contains(&signal) {
                     existing.signals.push(signal);
                 }
+            }
+            if !exact_name && !existing.signals.contains(&KpSignal::NearDuplicateMerged) {
+                existing.signals.push(KpSignal::NearDuplicateMerged);
             }
             duplicates_merged += 1;
             continue;
@@ -209,6 +217,57 @@ fn assemble(
         },
         truncated,
     }
+}
+
+fn is_metadata_fragment(value: &str) -> bool {
+    let compact = value.trim().to_lowercase();
+    let Some((label, _)) = compact.split_once([':', '：']) else {
+        return false;
+    };
+    matches!(
+        label.trim(),
+        "类型" | "难度" | "标签" | "作者" | "来源" | "日期" | "时间" | "摘要" | "关键词"
+    )
+}
+
+fn near_duplicate(left: &KpCandidate, right: &KpCandidate) -> bool {
+    let left_key = duplicate_key(&left.canonical_name);
+    let right_key = duplicate_key(&right.canonical_name);
+    if !left_key.is_empty() && left_key == right_key {
+        return true;
+    }
+    match (&left.definition, &right.definition) {
+        (Some(left), Some(right)) => {
+            let left = normalize(left);
+            let right = normalize(right);
+            left.chars().count() >= 8 && left == right
+        }
+        _ => false,
+    }
+}
+
+fn duplicate_key(value: &str) -> String {
+    normalize(value)
+        .replace('₀', "0")
+        .replace('₁', "1")
+        .replace('₂', "2")
+        .replace('₃', "3")
+        .replace('₄', "4")
+        .replace('₅', "5")
+        .replace('₆', "6")
+        .replace('₇', "7")
+        .replace('₈', "8")
+        .replace('₉', "9")
+        .replace('ₙ', "n")
+        .chars()
+        .filter(|character| {
+            !character.is_whitespace()
+                && !matches!(
+                    character,
+                    '{' | '}' | '(' | ')' | '[' | ']' | '_' | '-' | '—' | '…' | '.' | ':'
+                )
+        })
+        .collect()
 }
 
 #[rustfmt::skip]

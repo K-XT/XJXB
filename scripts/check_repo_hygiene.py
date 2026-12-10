@@ -19,6 +19,7 @@ BUSINESS_KEYWORDS = ("struct ", "enum ", "impl ", "trait ", "use ", "const ", "s
 ABS_PATH_MARKERS = ("/" + "Users/", "/" + "home/")
 LOCAL_TOOL_MODULES = (
     "scverify",
+    "e2e",
     "tests",
     "verify_deps",
     "check_ci_contract",

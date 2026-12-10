@@ -13,6 +13,17 @@ from .contracts import (
     SCAN_EXCLUDED_SUFFIXES,
 )
 
+# 版本库元数据：`.git` 既可能是目录（常规 clone），也可能是文件
+# （git worktree / submodule 的 gitdir 指针）。两种形态都不属于仓库内容，
+# 必须跳过；否则 worktree 的 `.git` 指针会被当成未归层文件报违规，
+# 指针里的类 Unix 绝对路径（如 gitdir: 指向某台机器的用户目录）还会误触
+# “绝对路径”门禁。
+VCS_METADATA_NAMES = frozenset({".git"})
+
+
+def _excluded_file(name: str) -> bool:
+    return name in SCAN_EXCLUDED_FILES or name in VCS_METADATA_NAMES
+
 
 def _rule_by_id(layer_id: str):
     for rule in LANGUAGE_LAYER_RULES:
@@ -34,7 +45,7 @@ def iter_files(root) -> list:
         dirs[:] = sorted(name for name in dirs if not _excluded_dir(name))
         current_path = Path(current)
         for name in sorted(files):
-            if name in SCAN_EXCLUDED_FILES:
+            if _excluded_file(name):
                 continue
             rel = (current_path / name).relative_to(base)
             collected.append(rel.as_posix())

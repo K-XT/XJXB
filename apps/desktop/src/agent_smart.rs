@@ -4,10 +4,9 @@ use serde::Deserialize;
 
 use sc_index::api::{Index, IndexDoc, Query};
 
+use crate::agent_progress::AgentRunControl;
 use crate::llm::{ChatMessage, LlmBackend, complete_with_backend};
-use crate::model::{
-    AgentPlanView, AgentRunResponse, AgentStepView, StoreData, new_id, truncate_chars,
-};
+use crate::model::{AgentPlanView, AgentRunResponse, AgentStepView, StoreData, truncate_chars};
 use crate::response_style::agent_instruction;
 
 const MAX_PLAN_STEPS: usize = 6;
@@ -65,6 +64,7 @@ pub async fn run_smart_agent(
     mode: AgentMode,
     data: &StoreData,
     backend: &LlmBackend<'_>,
+    control: &AgentRunControl,
 ) -> Result<AgentRunResponse, String> {
     let goal = goal.trim();
     if goal.is_empty() {
@@ -73,12 +73,33 @@ pub async fn run_smart_agent(
     let context = knowledge_context(data, selected_node_id, goal);
     let style_instruction = agent_instruction(&data.response_style);
     match mode {
-        AgentMode::Single => run_single(goal, &context, backend, &style_instruction).await,
-        AgentMode::Multi => run_multi(goal, &context, backend, &style_instruction).await,
+        AgentMode::Single => run_single(goal, &context, backend, &style_instruction, control).await,
+        AgentMode::Multi => run_multi(goal, &context, backend, &style_instruction, control).await,
         AgentMode::Auto if should_decompose(goal) => {
-            run_multi(goal, &context, backend, &style_instruction).await
+            run_multi(goal, &context, backend, &style_instruction, control).await
         }
-        AgentMode::Auto => run_single(goal, &context, backend, &style_instruction).await,
+        AgentMode::Auto => run_single(goal, &context, backend, &style_instruction, control).await,
+    }
+}
+
+async fn complete_cancellable(
+    backend: &LlmBackend<'_>,
+    messages: Vec<ChatMessage>,
+    response_json: bool,
+    max_tokens: u32,
+    control: &AgentRunControl,
+) -> Result<String, String> {
+    let completion = complete_with_backend(backend, messages, response_json, max_tokens);
+    tokio::pin!(completion);
+    loop {
+        tokio::select! {
+            result = &mut completion => return result,
+            _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {
+                if control.is_cancelled() {
+                    return Err("agent.cancelled: 用户已停止当前任务".to_owned());
+                }
+            }
+        }
     }
 }
 
@@ -87,8 +108,10 @@ async fn run_single(
     context: &str,
     backend: &LlmBackend<'_>,
     style_instruction: &str,
+    control: &AgentRunControl,
 ) -> Result<AgentRunResponse, String> {
-    let output = complete_with_backend(
+    control.emit("answering", "协调员", "正在生成基于知识库的回答", "running");
+    let output = complete_cancellable(
         backend,
         vec![
             ChatMessage::system(format!(
@@ -104,10 +127,12 @@ async fn run_single(
         ],
         false,
         2600,
+        control,
     )
     .await?;
+    control.emit("completed", "协调员", "回答生成完成", "done");
     Ok(AgentRunResponse {
-        run_id: new_id("run"),
+        run_id: control.run_id().to_owned(),
         state: "done".to_owned(),
         termination: "GoalReached".to_owned(),
         summary: output.clone(),
@@ -137,11 +162,14 @@ async fn run_multi(
     context: &str,
     backend: &LlmBackend<'_>,
     style_instruction: &str,
+    control: &AgentRunControl,
 ) -> Result<AgentRunResponse, String> {
+    control.emit("planning", "协调员", "正在拆分多 Agent 任务", "running");
     let mut warnings = Vec::new();
-    let planned = plan_steps(goal, backend).await;
+    let planned = plan_steps(goal, backend, control).await;
     let steps = match planned {
         Ok(steps) => steps,
+        Err(error) if error.starts_with("agent.cancelled") => return Err(error),
         Err(error) => {
             warnings.push(format!("模型规划失败，已使用本地保底计划：{error}"));
             fallback_steps(goal)
@@ -182,7 +210,8 @@ async fn run_multi(
         } else {
             step.acceptance.join("；")
         };
-        let output = complete_with_backend(
+        control.emit("executing", role_label(&step.role), &step.title, "running");
+        let output = complete_cancellable(
             backend,
             vec![
                 ChatMessage::system(format!(
@@ -204,6 +233,7 @@ async fn run_multi(
             ],
             false,
             2200,
+            control,
         )
         .await?;
         completed_keys.insert(step.key.clone());
@@ -228,7 +258,8 @@ async fn run_multi(
         })
         .collect::<Vec<_>>()
         .join("\n\n");
-    let final_output = complete_with_backend(
+    control.emit("answering", "协调员", "正在审核并汇总各角色结果", "running");
+    let final_output = complete_cancellable(
         backend,
         vec![
             ChatMessage::system(format!(
@@ -243,6 +274,7 @@ async fn run_multi(
         ],
         false,
         3200,
+        control,
     )
     .await?;
     let plan = steps
@@ -266,9 +298,10 @@ async fn run_multi(
             detail: truncate_chars(&step.output, 1000).to_owned(),
         })
         .collect();
+    control.emit("completed", "协调员", "多 Agent 汇总完成", "done");
 
     Ok(AgentRunResponse {
-        run_id: new_id("run"),
+        run_id: control.run_id().to_owned(),
         state: "done".to_owned(),
         termination: "GoalReached".to_owned(),
         summary: final_output,
@@ -281,8 +314,12 @@ async fn run_multi(
     })
 }
 
-async fn plan_steps(goal: &str, backend: &LlmBackend<'_>) -> Result<Vec<PlannedStep>, String> {
-    let output = complete_with_backend(
+async fn plan_steps(
+    goal: &str,
+    backend: &LlmBackend<'_>,
+    control: &AgentRunControl,
+) -> Result<Vec<PlannedStep>, String> {
+    let output = complete_cancellable(
         backend,
         vec![
             ChatMessage::system(
@@ -297,6 +334,7 @@ async fn plan_steps(goal: &str, backend: &LlmBackend<'_>) -> Result<Vec<PlannedS
         ],
         true,
         1800,
+        control,
     )
     .await?;
     let json_text = extract_json(&output).ok_or_else(|| "规划结果不是合法 JSON".to_owned())?;
@@ -592,6 +630,69 @@ mod tests {
     use super::*;
     use crate::llm::LlmBackend;
     use crate::model::{LlmConfigRecord, PreviewRecord, empty_data};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn cancellable_model_call_stops_local_wait_within_two_seconds() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap_or_else(|error| panic!("{error}"));
+        let address = listener
+            .local_addr()
+            .unwrap_or_else(|error| panic!("{error}"));
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = [0_u8; 8_192];
+            let _ = stream.read(&mut request);
+            std::thread::sleep(Duration::from_secs(3));
+            let body = r#"{"choices":[{"message":{"content":"late response"}}]}"#.to_owned();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(response.as_bytes());
+        });
+        let config = LlmConfigRecord {
+            base_url: format!("http://{address}"),
+            model: "slow-test-model".to_owned(),
+        };
+        let backend = LlmBackend::OpenAi {
+            config: &config,
+            key: "test-key",
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let control =
+            AgentRunControl::new("run-cancel-test".to_owned(), Arc::clone(&cancelled), None);
+        let cancel_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            cancelled.store(true, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+
+        let error = tauri::async_runtime::block_on(complete_cancellable(
+            &backend,
+            vec![ChatMessage::user("slow request")],
+            false,
+            32,
+            &control,
+        ))
+        .expect_err("cancelled completion must return an error");
+
+        cancel_thread
+            .join()
+            .unwrap_or_else(|error| panic!("{error:?}"));
+        assert!(error.starts_with("agent.cancelled"));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "cancellation took {:?}",
+            started.elapsed()
+        );
+    }
 
     #[test]
     fn validates_and_rejects_bad_dags() {
@@ -655,6 +756,7 @@ mod tests {
             source_asset_path: String::new(),
             source_hash: String::new(),
             parse_status: "parsed".to_owned(),
+            target_node_id: String::new(),
         });
         let context = knowledge_context(&data, "root-personal", "整理待整理资料");
         assert!(context.contains("我的知识"));
@@ -683,12 +785,18 @@ mod tests {
             config: &config,
             key: &key,
         };
+        let control = AgentRunControl::new(
+            "run-smart-test".to_owned(),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            None,
+        );
         let result = tauri::async_runtime::block_on(run_smart_agent(
             "比较本地资料中的 A 与 B，并给出一份简短结论",
             "root-personal",
             AgentMode::Multi,
             &data,
             &backend,
+            &control,
         ))
         .expect("multi agent run");
         assert_eq!(result.state, "done");

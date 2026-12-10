@@ -1,12 +1,16 @@
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
 use sc_agent::{
     Agent, AgentError, AgentOutcome, AgentState, ArgValue, Args, BudgetPort, CancelSignal,
     ClockPort, GatewayPort, GatewayReply, Observation, ObservationStatus, PlanDraft, PlanStepDraft,
     PortSet, RunInput, RuntimeConfig, ToolCall, ToolMeta, ToolPort,
 };
 
-use crate::model::{
-    AgentPlanView, AgentRunResponse, AgentStepView, StoreData, new_id, truncate_chars,
-};
+use crate::agent_progress::AgentRunControl;
+use crate::model::{AgentPlanView, AgentRunResponse, AgentStepView, StoreData, truncate_chars};
 
 #[derive(Clone, Copy)]
 enum AgentMode {
@@ -166,10 +170,10 @@ impl ClockPort for DemoClock {
     }
 }
 
-struct DemoCancel;
+struct DemoCancel(Arc<AtomicBool>);
 impl CancelSignal for DemoCancel {
     fn is_cancelled(&self) -> bool {
-        false
+        self.0.load(Ordering::Relaxed)
     }
 }
 
@@ -177,14 +181,23 @@ pub fn run_local_agent(
     goal: &str,
     data: &StoreData,
     selected_node_id: &str,
+    run_id: String,
+    control: AgentRunControl,
 ) -> Result<AgentRunResponse, String> {
     if goal.trim().is_empty() {
         return Err("请输入要交给 Agent 的任务".to_owned());
     }
+    control.emit(
+        "executing",
+        "本地执行器",
+        "正在检查知识库与收件箱",
+        "running",
+    );
     let mode = detect_mode(goal);
     if matches!(mode, AgentMode::Organize) && data.previews.is_empty() {
+        control.emit("completed", "本地执行器", "检查完成", "done");
         return Ok(AgentRunResponse {
-            run_id: new_id("run"),
+            run_id,
             state: "done".to_owned(),
             termination: "GoalReached".to_owned(),
             summary: "收件箱为空，无需整理。请先通过「采集收件箱」导入 PDF、Word、Markdown、HTML 或 JSON，再执行整理。".to_owned(),
@@ -246,7 +259,7 @@ pub fn run_local_agent(
     let mut tools = DemoTools { context };
     let mut budget = DemoBudget;
     let clock = DemoClock;
-    let cancel = DemoCancel;
+    let cancel = DemoCancel(control.cancellation());
     let mut ports = PortSet {
         gateway: &mut gateway,
         tools: &mut tools,
@@ -255,8 +268,7 @@ pub fn run_local_agent(
         cancel: &cancel,
     };
     let mut agent = Agent::new(RuntimeConfig::default()).map_err(|error| error.code.to_owned())?;
-    let run_id = new_id("run");
-    let plan_id = new_id("plan");
+    let plan_id = format!("{run_id}-plan");
     let outcome = agent.run(
         &RunInput {
             run_id: &run_id,
@@ -335,6 +347,7 @@ pub fn run_local_agent(
                     data.knowledge_points.len()
                 ),
             };
+            control.emit("completed", "本地执行器", "本地执行完成", "done");
             Ok(AgentRunResponse {
                 run_id,
                 state: state_label(trace.state).to_owned(),
@@ -351,7 +364,33 @@ pub fn run_local_agent(
                 warnings: Vec::new(),
             })
         }
-        AgentOutcome::Err(error) => Err(format!("Agent 执行失败：{}", error.code)),
+        AgentOutcome::Err(error) => {
+            if control.is_cancelled() {
+                return Ok(cancelled_response(&control));
+            }
+            Err(format!("Agent 执行失败：{}", error.code))
+        }
+    }
+}
+
+fn cancelled_response(control: &AgentRunControl) -> AgentRunResponse {
+    control.emit(
+        "cancelled",
+        "本地执行器",
+        "任务已停止，未写入知识库",
+        "cancelled",
+    );
+    AgentRunResponse {
+        run_id: control.run_id().to_owned(),
+        state: "cancelled".to_owned(),
+        termination: "Cancelled".to_owned(),
+        summary: "任务已停止，取消发生在知识树写入之前。".to_owned(),
+        plan: Vec::new(),
+        steps: Vec::new(),
+        can_apply: false,
+        apply_label: String::new(),
+        mode: "local".to_owned(),
+        warnings: Vec::new(),
     }
 }
 
@@ -448,7 +487,18 @@ mod tests {
     #[test]
     fn local_agent_runs_real_runtime_to_completion() {
         let data = empty_data();
-        match run_local_agent("整理收件箱到当前节点", &data, "root-personal") {
+        let control = AgentRunControl::new(
+            "run-local-test".to_owned(),
+            Arc::new(AtomicBool::new(false)),
+            None,
+        );
+        match run_local_agent(
+            "整理收件箱到当前节点",
+            &data,
+            "root-personal",
+            "run-local-test".to_owned(),
+            control,
+        ) {
             Ok(result) => {
                 assert_eq!(result.state, "done");
                 assert_eq!(result.plan.len(), 1);

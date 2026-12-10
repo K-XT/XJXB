@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-const MIN_NAME_CHARS: usize = 4;
+const MIN_NAME_CHARS: usize = 2;
 const MAX_NAME_CHARS: usize = 40;
 const MIN_DEFINITION_CHARS: usize = 20;
 const MAX_DEFINITION_CHARS: usize = 240;
@@ -12,6 +12,7 @@ pub struct QualityAssessment {
     pub issues: Vec<String>,
 }
 
+#[cfg(test)]
 pub fn assess(
     name: &str,
     definition: &str,
@@ -19,6 +20,26 @@ pub fn assess(
     source_text: &str,
     document_title: &str,
     ocr_needs_review: bool,
+) -> QualityAssessment {
+    assess_with_context(
+        name,
+        definition,
+        quote,
+        source_text,
+        document_title,
+        ocr_needs_review,
+        "Concept",
+    )
+}
+
+pub fn assess_with_context(
+    name: &str,
+    definition: &str,
+    quote: &str,
+    source_text: &str,
+    document_title: &str,
+    ocr_needs_review: bool,
+    kp_type: &str,
 ) -> QualityAssessment {
     let name = clean(name);
     let definition = clean(definition);
@@ -35,6 +56,9 @@ pub fn assess(
             "名称长度应在 {MIN_NAME_CHARS}–{MAX_NAME_CHARS} 字之间"
         ));
         score -= 35;
+    } else if name_chars < 4 && !supported_short_name(&name, &definition, &quote, kp_type) {
+        issues.push("短名称缺少类型、定义或原文依据支持".to_owned());
+        score -= 40;
     }
     if definition_chars < MIN_DEFINITION_CHARS {
         issues.push(format!(
@@ -50,6 +74,10 @@ pub fn assess(
     if normalize(&name) == normalize(&definition) {
         issues.push("名称与定义完全相同".to_owned());
         score -= 55;
+    }
+    if is_metadata_fragment(&name) || is_metadata_fragment(&definition) {
+        issues.push("内容是文档元数据或字段标签".to_owned());
+        score -= 80;
     }
     if !title.is_empty() && normalize(&name) == title {
         issues.push("名称只是文章标题".to_owned());
@@ -140,6 +168,47 @@ pub fn assess(
 
 pub fn is_ready(quality: &str) -> bool {
     matches!(quality, "high" | "verified")
+}
+
+pub fn near_duplicate_key(value: &str) -> String {
+    normalize(value)
+        .replace('₀', "0")
+        .replace('₁', "1")
+        .replace('₂', "2")
+        .replace('₃', "3")
+        .replace('₄', "4")
+        .replace('₅', "5")
+        .replace('₆', "6")
+        .replace('₇', "7")
+        .replace('₈', "8")
+        .replace('₉', "9")
+        .replace('ₙ', "n")
+        .chars()
+        .filter(|character| {
+            !character.is_whitespace()
+                && !matches!(
+                    character,
+                    '{' | '}' | '(' | ')' | '[' | ']' | '_' | '-' | '—' | '…' | '.' | ':'
+                )
+        })
+        .collect()
+}
+
+pub fn is_metadata_fragment(value: &str) -> bool {
+    let compact = value.trim().to_lowercase();
+    let Some((label, _)) = compact.split_once([':', '：']) else {
+        return false;
+    };
+    matches!(
+        label.trim(),
+        "类型" | "难度" | "标签" | "作者" | "来源" | "日期" | "时间" | "摘要" | "关键词"
+    )
+}
+
+fn supported_short_name(name: &str, definition: &str, quote: &str, kp_type: &str) -> bool {
+    matches!(kp_type, "Concept" | "Method" | "Case" | "Tool")
+        && definition.chars().count() >= MIN_DEFINITION_CHARS
+        && normalize(quote).contains(&normalize(name))
 }
 
 fn clean(value: &str) -> String {
@@ -382,6 +451,36 @@ mod tests {
     }
 
     #[test]
+    fn short_domain_concept_is_accepted_with_supporting_context() {
+        let result = assess_with_context(
+            "特征值",
+            "矩阵作用于某个向量后只改变其长度、不改变方向的标量倍数。",
+            "特征值表示矩阵作用于特征向量时产生的标量倍数。",
+            "矩阵 A 的特征值表示矩阵作用于特征向量时产生的标量倍数。",
+            "线性代数",
+            false,
+            "Concept",
+        );
+        assert_eq!(result.level, "high");
+        assert!(result.issues.is_empty());
+    }
+
+    #[test]
+    fn metadata_fields_are_rejected_even_when_short() {
+        let result = assess_with_context(
+            "类型：Concept",
+            "这是文档自动生成的类型字段，不是独立知识点定义。",
+            "类型：Concept",
+            "类型：Concept 难度：3 标签：特征值",
+            "资料",
+            false,
+            "Concept",
+        );
+        assert!(!is_ready(result.level));
+        assert!(result.issues.iter().any(|issue| issue.contains("元数据")));
+    }
+
+    #[test]
     fn rejects_reversed_or_unsupported_relation_not_present_in_quote() {
         let result = assess(
             "间隔复习评级机制",
@@ -397,6 +496,14 @@ mod tests {
                 .issues
                 .iter()
                 .any(|issue| issue.contains("方向、增减或快慢关系"))
+        );
+    }
+
+    #[test]
+    fn near_duplicate_key_normalizes_formula_notation() {
+        assert_eq!(
+            near_duplicate_key("称数列 aₙ"),
+            near_duplicate_key("称数列 {a_n}")
         );
     }
 }
