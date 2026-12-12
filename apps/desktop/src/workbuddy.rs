@@ -751,11 +751,16 @@ pub async fn extract_knowledge(
     .await
 }
 
+/// 经 Broker 调用 WorkBuddy 对话模型。
+///
+/// `timeout_override` 为 `None` 时使用 300 秒默认值；Agent 路径传入更短的上限，
+/// 保证单次调用不会拖过 Agent 状态机的截止时间。
 pub async fn chat(
     broker_url: &str,
     model: &str,
     messages: Vec<(String, String)>,
     max_tokens: u32,
+    timeout_override: Option<Duration>,
 ) -> Result<String, String> {
     let value = request_with_timeout(
         broker_url,
@@ -769,7 +774,7 @@ pub async fn chat(
                 .collect::<Vec<_>>(),
             "max_tokens": max_tokens
         })),
-        Duration::from_secs(300),
+        timeout_override.unwrap_or(Duration::from_secs(300)),
     )
     .await?;
     value

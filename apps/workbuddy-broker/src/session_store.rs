@@ -7,6 +7,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 const SESSION_FILE: &str = "workbuddy-broker-sessions.v1.bin";
+/// DPAPI 附加熵；只在 Windows 加密分支使用。
+#[cfg(windows)]
 const DPAPI_ENTROPY: &[u8] = b"com.xjxb.stellar-companion/workbuddy-broker-sessions/v1";
 
 pub struct SessionStore {

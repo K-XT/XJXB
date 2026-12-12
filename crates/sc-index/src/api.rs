@@ -7,14 +7,39 @@ pub const IDX_CONTRACT_VERSION: u32 = 1;
 pub struct IndexDoc<'a> {
     pub doc_id: &'a str,
     pub text: &'a str,
+    /// 标准名（canonical）词条，权重最高。
     pub terms: &'a [&'a str],
+    /// 别名词条。
+    pub aliases: &'a [&'a str],
+    /// 标签词条。
+    pub tags: &'a [&'a str],
 }
 impl<'a> IndexDoc<'a> {
+    /// 只带标准名词条的文档；别名与标签留空。
     pub fn new(doc_id: &'a str, text: &'a str, terms: &'a [&'a str]) -> Self {
         Self {
             doc_id,
             text,
             terms,
+            aliases: &[],
+            tags: &[],
+        }
+    }
+
+    /// 带完整三类词条的文档；别名与标签按各自权重进入倒排表。
+    pub fn with_fields(
+        doc_id: &'a str,
+        text: &'a str,
+        terms: &'a [&'a str],
+        aliases: &'a [&'a str],
+        tags: &'a [&'a str],
+    ) -> Self {
+        Self {
+            doc_id,
+            text,
+            terms,
+            aliases,
+            tags,
         }
     }
 }
@@ -39,10 +64,19 @@ impl<'a> Query<'a> {
         }
     }
 }
-#[derive(Default)]
 pub struct BuildOptions<'a> {
     pub stopwords: &'a [&'a str],
     pub synonyms: &'a [(&'a str, &'a str)],
+}
+
+impl Default for BuildOptions<'_> {
+    /// 默认启用规则表里的同义词；停用词已由 `push` 无条件应用，无需重复传入。
+    fn default() -> Self {
+        Self {
+            stopwords: &[],
+            synonyms: crate::rules::SYNONYMS,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

@@ -1,7 +1,8 @@
 use sc_agent::{
     Agent, AgentError, AgentOutcome, AgentState, ArgValue, Args, BudgetPort, CancelSignal,
-    ClockPort, GatewayPort, GatewayReply, Observation, ObservationStatus, PortSet, RunInput,
-    RuntimeConfig, ToolCall, ToolMeta, ToolPort, UserDecision,
+    ClockPort, GatewayPort, GatewayReply, Observation, ObservationStatus, PlanDraft, PlanStepDraft,
+    PortSet, ReflectExit, ReflectReason, RunInput, RuntimeConfig, ToolCall, ToolMeta, ToolPort,
+    UserDecision,
 };
 use std::collections::VecDeque;
 
@@ -167,6 +168,123 @@ fn ag_loop_cadence_reflect() {
         ),
         AgentOutcome::Err(error) => panic!("{}", error.code),
     }
+}
+/// 反思必须真正驱动状态机：Executing → Reflecting → Executing。
+#[test]
+fn ag_loop_reflect_enters_reflecting_state() {
+    let config = RuntimeConfig {
+        reflect_every: 1,
+        ..RuntimeConfig::default()
+    };
+    // 先出计划再调工具，保证工具执行时处于 Executing。
+    let draft = PlanDraft {
+        steps: vec![PlanStepDraft {
+            intent: "查一下".to_owned(),
+            target_tool: Some("echo".to_owned()),
+            args: Args::default(),
+        }],
+    };
+    let mut gateway = Gateway(VecDeque::from(vec![
+        GatewayReply::Plan(draft),
+        GatewayReply::Call(call("echo", 1), false),
+        GatewayReply::Finish,
+    ]));
+    let mut tools = Tools { fail: false };
+    let outcome = run(config, &mut gateway, &mut tools);
+    let AgentOutcome::Ok(trace) = outcome else {
+        panic!("expected ok trace");
+    };
+    assert_eq!(trace.reflections.len(), 1, "应当记录一次反思");
+    assert_eq!(trace.reflections[0].reason, ReflectReason::Cadence);
+    assert_eq!(trace.reflections[0].exit, ReflectExit::Executing);
+    // 转换日志里必须能看到 Reflecting 这一站。
+    assert!(
+        trace
+            .transition_log
+            .iter()
+            .any(|entry| entry.to == AgentState::Reflecting),
+        "反思应当真正经过 Reflecting 状态：{:?}",
+        trace.transition_log
+    );
+    assert_eq!(trace.state, AgentState::Done);
+}
+
+/// 连续失败必须触发重规划：Reflecting → Planning，旧计划被丢弃。
+#[test]
+fn ag_loop_consecutive_failures_replan_to_planning() {
+    let config = RuntimeConfig {
+        reflect_every: 100,
+        max_consecutive_failures: 2,
+        ..RuntimeConfig::default()
+    };
+    let draft = PlanDraft {
+        steps: vec![PlanStepDraft {
+            intent: "查一下".to_owned(),
+            target_tool: Some("echo".to_owned()),
+            args: Args::default(),
+        }],
+    };
+    let mut gateway = Gateway(VecDeque::from(vec![
+        GatewayReply::Plan(draft),
+        GatewayReply::Call(call("echo", 1), false),
+        GatewayReply::Call(call("echo", 2), false),
+        GatewayReply::Plan(PlanDraft {
+            steps: vec![PlanStepDraft {
+                intent: "换路子".to_owned(),
+                target_tool: Some("echo".to_owned()),
+                args: Args::default(),
+            }],
+        }),
+        GatewayReply::Finish,
+    ]));
+    let mut tools = Tools { fail: true };
+    let outcome = run(config, &mut gateway, &mut tools);
+    let AgentOutcome::Ok(trace) = outcome else {
+        panic!("expected ok trace");
+    };
+    assert_eq!(trace.reflections.len(), 1);
+    assert_eq!(
+        trace.reflections[0].reason,
+        ReflectReason::ConsecutiveFailures
+    );
+    assert_eq!(trace.reflections[0].exit, ReflectExit::Planning);
+    assert!(
+        trace
+            .transition_log
+            .iter()
+            .any(|entry| entry.to == AgentState::Planning),
+        "重规划应当回到 Planning：{:?}",
+        trace.transition_log
+    );
+    // 新计划必须替换旧计划。
+    let plan = trace.plan.unwrap_or_else(|| panic!("plan"));
+    assert_eq!(plan.steps[0].intent, "换路子");
+}
+
+/// 网关在 Planning 下直接返回 Call 时，反思只留痕、不驱动状态机。
+#[test]
+fn ag_loop_reflect_in_planning_state_only_records() {
+    let config = RuntimeConfig {
+        reflect_every: 1,
+        ..RuntimeConfig::default()
+    };
+    let mut gateway = Gateway(VecDeque::from(vec![
+        GatewayReply::Call(call("echo", 1), false),
+        GatewayReply::Finish,
+    ]));
+    let mut tools = Tools { fail: false };
+    let outcome = run(config, &mut gateway, &mut tools);
+    let AgentOutcome::Ok(trace) = outcome else {
+        panic!("expected ok trace");
+    };
+    assert_eq!(trace.reflections.len(), 1, "反思仍应留痕");
+    assert!(
+        !trace
+            .transition_log
+            .iter()
+            .any(|entry| entry.to == AgentState::Reflecting),
+        "Planning 下不应发出 Reflect 事件"
+    );
 }
 #[test]
 fn ag_loop_step_budget() {

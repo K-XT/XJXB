@@ -111,7 +111,40 @@ impl Agent {
                         }
                     }
                     if trace.bytes_used > self.config.max_trace_bytes { return fail(&mut trace, AGENT_TRACE_LIMIT, Some("trace"), TerminationReason::TraceLimit); }
-                    if failures >= self.config.max_consecutive_failures || trace.steps.len().is_multiple_of(usize::from(self.config.reflect_every)) { trace.reflections.push(ReflectRecord { after_step: trace.steps.len() as u8, reason: if failures >= self.config.max_consecutive_failures { ReflectReason::ConsecutiveFailures } else { ReflectReason::Cadence }, exit: ReflectExit::Executing }); }
+                    let reason = if failures >= self.config.max_consecutive_failures {
+                        Some(ReflectReason::ConsecutiveFailures)
+                    } else if trace.steps.len().is_multiple_of(usize::from(self.config.reflect_every)) {
+                        Some(ReflectReason::Cadence)
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = reason {
+                        // 连续失败说明原计划已不可行，需要退回 Planning 重新规划；
+                        // 其余情况只是节奏性反思，继续沿用当前计划。
+                        let replan = matches!(reason, ReflectReason::ConsecutiveFailures);
+                        let exit = if replan { ReflectExit::Planning } else { ReflectExit::Executing };
+                        // 只有 Executing 接受 Reflect* 事件：网关允许在 Planning 下直接返回
+                        // Call（跳过出计划），此时记录反思但不驱动状态机。
+                        if trace.state == AgentState::Executing {
+                            // Executing --ReflectContinue--> Reflecting --Reflect*--> Executing|Planning。
+                            if let Err(error) = advance(&mut trace, AgentEvent::ReflectContinue) {
+                                return AgentOutcome::Err(error);
+                            }
+                            let exit_event = if replan {
+                                AgentEvent::ReflectReplan
+                            } else {
+                                AgentEvent::ReflectContinue
+                            };
+                            if let Err(error) = advance(&mut trace, exit_event) {
+                                return AgentOutcome::Err(error);
+                            }
+                        }
+                        trace.reflections.push(ReflectRecord {
+                            after_step: trace.steps.len() as u8,
+                            reason,
+                            exit,
+                        });
+                    }
                 }
             }
         }

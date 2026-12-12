@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sc_core::knowledge::{Difficulty, KpType};
 use sc_core::review::{ReviewMemory, ReviewRating, schedule_review};
-use sc_index::api::{BuildOptions, Index, IndexDoc, Query};
+use sc_index::api::Query;
 use sc_ingest::{
     Bootstrap, BootstrapError, Credential, IngestConfig, IngestServer,
     bootstrap as ingest_bootstrap,
@@ -885,25 +885,12 @@ fn preview_already_exists(data: &StoreData, preview: &PreviewRecord) -> bool {
                 .any(|item| item.source_hash == preview.source_hash))
 }
 
+/// 删除某份资料遗留的 OCR 落盘资源。
+///
+/// 边界判定统一交给 `ocr_assets`：run id 不是本进程生成的形状就一律不动，
+/// 避免历史数据里的异常 run id 被当成目录名拼接删除。
 fn cleanup_ocr_assets(root: &Path, preview: &PreviewRecord) {
-    if preview.ocr_run_id.is_empty()
-        || !preview.ocr_run_id.starts_with("ocr-")
-        || preview
-            .ocr_run_id
-            .chars()
-            .any(|character| matches!(character, '/' | '\\' | ':'))
-    {
-        return;
-    }
-    for directory in [
-        root.join("runs").join(&preview.ocr_run_id),
-        root.join("originals").join(&preview.ocr_run_id),
-        root.join(&preview.ocr_run_id),
-    ] {
-        if directory.starts_with(root) {
-            let _ = fs::remove_dir_all(directory);
-        }
-    }
+    crate::ocr_assets::remove_run_assets(root, &preview.ocr_run_id);
 }
 
 fn update_ocr_run_status(data: &mut StoreData, run_id: &str, completed: bool) {
@@ -1824,38 +1811,9 @@ fn search_knowledge_in_data(
         return Err("搜索内容不能为空".to_owned());
     }
     let query = truncate_chars(query, 200);
-    let documents = data
-        .knowledge_points
-        .iter()
-        .map(|kp| {
-            let mut terms = Vec::new();
-            terms.push(kp.canonical_name.clone());
-            terms.extend(kp.aliases.iter().cloned());
-            terms.extend(kp.tags.iter().cloned());
-            (
-                kp.id.clone(),
-                format!(
-                    "{} {} {} {}",
-                    kp.canonical_name,
-                    kp.definition,
-                    kp.aliases.join(" "),
-                    kp.tags.join(" ")
-                ),
-                terms,
-            )
-        })
-        .collect::<Vec<_>>();
-    let term_refs = documents
-        .iter()
-        .map(|(_, _, terms)| terms.iter().map(String::as_str).collect::<Vec<_>>())
-        .collect::<Vec<_>>();
-    let index_docs = documents
-        .iter()
-        .zip(term_refs.iter())
-        .map(|((id, text, _), terms)| IndexDoc::new(id, text, terms))
-        .collect::<Vec<_>>();
-    let index = Index::build_with(&index_docs, &BuildOptions::default())
-        .map_err(|error| format!("知识索引构建失败（{}）", error.code.as_str()))?;
+    let knowledge = data.knowledge_points.iter().collect::<Vec<_>>();
+    let index = crate::agent_smart::build_knowledge_index(&knowledge)
+        .map_err(|code| format!("知识索引构建失败（{code}）"))?;
     let result = index
         .query(&Query::new(query, 20))
         .map_err(|error| format!("知识检索失败（{}）", error.code.as_str()))?;
@@ -2642,6 +2600,7 @@ pub async fn workbuddy_extract_knowledge(
             ],
             true,
             4_000,
+            None,
         )
         .await?;
         (text, "openai", llm_config.model.clone())

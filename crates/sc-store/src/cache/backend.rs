@@ -16,6 +16,12 @@ pub(crate) const CACHE_PAYLOAD: TableDefinition<&str, &[u8]> =
     TableDefinition::new("cache_payload");
 /// LRU 序表：键为 `投影:零填充序号`。
 pub(crate) const CACHE_LRU: TableDefinition<&str, &str> = TableDefinition::new("cache_lru");
+/// LRU 反向指针：缓存键 → 当前 LRU 序键。
+///
+/// 保证每个缓存键在 `cache_lru` 里只有一个指针：命中刷新时先删旧指针再插新指针，
+/// 否则指针数会虚高，导致 `count_projection` 提前触发淘汰且淘汰后残留悬空指针。
+pub(crate) const CACHE_LRU_INDEX: TableDefinition<&str, &str> =
+    TableDefinition::new("cache_lru_index");
 /// 序号表。
 pub(crate) const CACHE_SEQ: TableDefinition<&str, u64> = TableDefinition::new("cache_seq");
 /// 状态表。
@@ -53,6 +59,7 @@ impl CacheDb {
             let _ = txn.open_table(CACHE_META)?;
             let _ = txn.open_table(CACHE_PAYLOAD)?;
             let _ = txn.open_table(CACHE_LRU)?;
+            let _ = txn.open_table(CACHE_LRU_INDEX)?;
             let _ = txn.open_table(CACHE_SEQ)?;
             let _ = txn.open_table(CACHE_STATE)?;
             let _ = txn.open_table(LOCAL_DURABLE)?;
@@ -76,6 +83,8 @@ impl CacheDb {
     }
 
     /// 同一写事务内写 meta + payload + lru 指针。
+    ///
+    /// 若该缓存键已有旧指针，先删除再插入，保证每个键只占一个 LRU 位置。
     pub(crate) fn put_entry(
         &self,
         key: &str,
@@ -93,24 +102,41 @@ impl CacheDb {
             let mut table = txn.open_table(CACHE_PAYLOAD)?;
             table.insert(key, payload)?;
         }
-        {
-            let mut table = txn.open_table(CACHE_LRU)?;
-            table.insert(lru_key, key)?;
-        }
+        repoint_lru(&txn, key, lru_key)?;
         txn.commit()?;
         Ok(())
     }
 
-    /// 追加一个 LRU 指针。
+    /// 刷新 LRU 位置：删除该键的旧指针后插入新指针。
     pub(crate) fn touch_lru(&self, lru_key: &str, key: &str) -> Result<(), redb::Error> {
         let mut txn = self.database.begin_write()?;
         txn.set_durability(Durability::None);
-        {
-            let mut table = txn.open_table(CACHE_LRU)?;
-            table.insert(lru_key, key)?;
-        }
+        repoint_lru(&txn, key, lru_key)?;
         txn.commit()?;
         Ok(())
+    }
+
+    /// 彻底删除一个缓存条目：meta、payload、LRU 指针与反向指针。
+    ///
+    /// 用于 TTL 过期与校验失败的即时回收，避免过期条目长期占位。
+    pub(crate) fn remove_entry(&self, key: &str) -> Result<bool, redb::Error> {
+        let mut txn = self.database.begin_write()?;
+        txn.set_durability(Durability::None);
+        let removed = {
+            let mut index = txn.open_table(CACHE_LRU_INDEX)?;
+            let previous = index.remove(key)?.map(|guard| guard.value().to_owned());
+            if let Some(lru_key) = previous.as_ref() {
+                let mut lru = txn.open_table(CACHE_LRU)?;
+                lru.remove(lru_key.as_str())?;
+            }
+            let mut meta = txn.open_table(CACHE_META)?;
+            meta.remove(key)?;
+            let mut payload = txn.open_table(CACHE_PAYLOAD)?;
+            payload.remove(key)?;
+            previous.is_some()
+        };
+        txn.commit()?;
+        Ok(removed)
     }
 
     /// 取下一个全局序号。
@@ -171,6 +197,10 @@ impl CacheDb {
                 {
                     let mut payload = txn.open_table(CACHE_PAYLOAD)?;
                     payload.remove(cache_key.as_str())?;
+                }
+                {
+                    let mut index = txn.open_table(CACHE_LRU_INDEX)?;
+                    index.remove(cache_key.as_str())?;
                 }
                 lru.remove(lru_key.as_str())?;
                 evicted = true;
@@ -259,6 +289,30 @@ impl CacheDb {
         Ok(())
     }
 }
+
+/// 把缓存键的 LRU 指针重定向到 `lru_key`：先删旧指针再插新指针。
+///
+/// 必须在调用方的事务内执行，保证与 meta/payload 的写入同事务提交。
+fn repoint_lru(txn: &redb::WriteTransaction, key: &str, lru_key: &str) -> Result<(), redb::Error> {
+    {
+        let mut index = txn.open_table(CACHE_LRU_INDEX)?;
+        let previous = index.remove(key)?.map(|guard| guard.value().to_owned());
+        if let Some(previous) = previous.as_ref() {
+            let mut lru = txn.open_table(CACHE_LRU)?;
+            lru.remove(previous.as_str())?;
+        }
+    }
+    {
+        let mut lru = txn.open_table(CACHE_LRU)?;
+        lru.insert(lru_key, key)?;
+    }
+    {
+        let mut index = txn.open_table(CACHE_LRU_INDEX)?;
+        index.insert(key, lru_key)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,6 +353,89 @@ mod tests {
         assert_eq!(db.count_projection("m").expect("count"), 2);
         assert!(db.evict_oldest("m").expect("evict"));
         assert_eq!(db.count_projection("m").expect("count"), 1);
+    }
+
+    /// 反复命中同一个键不得让 LRU 指针数增长。
+    #[test]
+    fn test_lru_repeated_touch_keeps_one_pointer() {
+        let db = temp_db("lru-repoint");
+        db.touch_lru("m:0001", "k1").expect("touch");
+        for seq in 2..=50 {
+            db.touch_lru(&format!("m:{seq:04}"), "k1").expect("touch");
+        }
+        // 旧实现会留下 50 个指针；现在必须仍只有一个。
+        assert_eq!(db.count_projection("m").expect("count"), 1);
+    }
+
+    /// 同一键重复写入也只占一个 LRU 位置，且旧指针不留悬空。
+    #[test]
+    fn test_lru_repeated_put_keeps_one_pointer() {
+        let db = temp_db("lru-put");
+        for seq in 1..=20 {
+            db.put_entry(
+                "1|model_capability|r|models",
+                &[0u8; 20],
+                b"x",
+                &format!("models:{seq:04}"),
+            )
+            .expect("put");
+        }
+        assert_eq!(db.count_projection("models").expect("count"), 1);
+    }
+
+    /// remove_entry 必须同时清掉 meta、payload、LRU 指针与反向指针。
+    #[test]
+    fn test_remove_entry_clears_all_tables() {
+        let db = temp_db("remove");
+        db.put_entry(
+            "1|model_capability|r|models",
+            &[7u8; 20],
+            b"payload",
+            "models:0001",
+        )
+        .expect("put");
+        assert!(
+            db.get_meta("1|model_capability|r|models")
+                .expect("meta")
+                .is_some()
+        );
+        assert!(
+            db.remove_entry("1|model_capability|r|models")
+                .expect("remove")
+        );
+        assert!(
+            db.get_meta("1|model_capability|r|models")
+                .expect("meta")
+                .is_none()
+        );
+        assert!(
+            db.get_payload("1|model_capability|r|models")
+                .expect("payload")
+                .is_none()
+        );
+        assert_eq!(db.count_projection("models").expect("count"), 0);
+        // 再次删除返回 false，不应报错。
+        assert!(
+            !db.remove_entry("1|model_capability|r|models")
+                .expect("remove again")
+        );
+    }
+
+    /// 淘汰后反向指针也必须同步删除，否则后续重定向会指向已删的 LRU 键。
+    #[test]
+    fn test_evict_clears_reverse_pointer() {
+        let db = temp_db("evict-reverse");
+        db.put_entry("k1", &[0u8; 20], b"a", "models:0001")
+            .expect("put1");
+        db.put_entry("k2", &[0u8; 20], b"b", "models:0002")
+            .expect("put2");
+        assert!(db.evict_oldest("models").expect("evict"));
+        assert_eq!(db.count_projection("models").expect("count"), 1);
+        // 被淘汰的 k1 重新写入后不应残留旧指针。
+        db.put_entry("k1", &[0u8; 20], b"c", "models:0003")
+            .expect("reput");
+        assert_eq!(db.count_projection("models").expect("count"), 2);
+        assert!(db.get_payload("k1").expect("payload").is_some());
     }
 
     #[test]

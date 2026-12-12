@@ -2,13 +2,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(windows)]
 use sc_parser::api_image::{ImageMeta, ImageOptions, preprocess};
 
-use crate::model::{BoundingBoxRecord, OcrBlockRecord, OcrPageRecord};
+#[cfg(windows)]
+use crate::model::BoundingBoxRecord;
+use crate::model::{OcrBlockRecord, OcrPageRecord};
 
 pub const OCR_ENGINE_ID: &str = "windows.media.ocr";
 const OCR_RENDER_DPI: u32 = 220;
+#[cfg(windows)]
 const OCR_MAX_PDF_PAGES: u32 = 100;
+#[cfg(windows)]
 const OCR_MAX_LONG_EDGE: u32 = 2_400;
 
 #[derive(Debug)]

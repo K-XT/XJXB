@@ -181,16 +181,22 @@ impl Cache {
         let Some(meta) = db.get_meta(key.as_str()).map_err(map_backend)? else {
             return Ok(CacheOutcome::Miss);
         };
+        // meta 不可解码、已过期或已 tombstone：一律回收条目，不让它继续占容量。
         let Some((expires_at_ms, payload_len, fingerprint)) = decode_meta(&meta) else {
+            self.discard(key);
             return Ok(CacheOutcome::Miss);
         };
         if expires_at_ms == 0 || now_ms >= expires_at_ms {
+            self.discard(key);
             return Ok(CacheOutcome::Miss);
         }
         let Some(payload) = db.get_payload(key.as_str()).map_err(map_backend)? else {
+            self.discard(key);
             return Ok(CacheOutcome::Miss);
         };
+        // 长度或指纹不符说明载荷已损坏，同样回收。
         if payload.len() != payload_len as usize || fnv1a64(&payload) != fingerprint {
+            self.discard(key);
             return Ok(CacheOutcome::Miss);
         }
         let seq = db.next_seq().map_err(map_backend)?;
@@ -200,6 +206,13 @@ impl Cache {
             payload,
             expired: false,
         }))
+    }
+
+    /// 回收一个不可用的条目；失败不影响读路径的 Miss 语义。
+    fn discard(&mut self, key: &CacheKey) {
+        if let Some(db) = self.db.as_ref() {
+            let _ = db.remove_entry(key.as_str());
+        }
     }
 
     pub(crate) fn put(

@@ -2,10 +2,16 @@ use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
 
+use sc_agent::context::{
+    CompressRecord, CompressionPlan, ContextBudget, ContextInput, RetrievalView, compress,
+    plan_compression,
+};
 use sc_index::api::{Index, IndexDoc, Query};
 
 use crate::agent_progress::AgentRunControl;
-use crate::llm::{ChatMessage, LlmBackend, complete_with_backend};
+use crate::llm::{
+    AGENT_MODEL_CALL_TIMEOUT_SECONDS, ChatMessage, LlmBackend, complete_with_backend,
+};
 use crate::model::{AgentPlanView, AgentRunResponse, AgentStepView, StoreData, truncate_chars};
 use crate::response_style::agent_instruction;
 
@@ -89,7 +95,15 @@ async fn complete_cancellable(
     max_tokens: u32,
     control: &AgentRunControl,
 ) -> Result<String, String> {
-    let completion = complete_with_backend(backend, messages, response_json, max_tokens);
+    let completion = complete_with_backend(
+        backend,
+        messages,
+        response_json,
+        max_tokens,
+        Some(std::time::Duration::from_secs(
+            AGENT_MODEL_CALL_TIMEOUT_SECONDS,
+        )),
+    );
     tokio::pin!(completion);
     loop {
         tokio::select! {
@@ -432,7 +446,26 @@ fn role_label(role: &str) -> &'static str {
     }
 }
 
-pub(crate) fn knowledge_context(data: &StoreData, selected_node_id: &str, goal: &str) -> String {
+/// 上下文预算：桌面端与 `sc-agent::context` 共用同一份五分区配额。
+///
+/// 默认 80_000 token × 4 字节/token = 320_000 字节。分区比例由 `sc-agent` 固定为
+/// System 8% / TaskBrief 8% / ToolObservation 55% / Retrieval 25% / OutputReserve 4%。
+pub(crate) const AGENT_CONTEXT_BUDGET: ContextBudget = ContextBudget {
+    max_context_tokens: 80_000,
+};
+
+/// 构造发给在线模型的本地知识上下文。
+///
+/// 知识点、来源与收件箱都作为 `Retrieval` 分区条目进入 `sc-agent::context`，由
+/// `compress()` 按配额统一截断——超出预算的内容会被确定性地裁剪，而不是像旧实现
+/// 那样按硬编码条数（32/12/8）静默丢弃。
+///
+/// 返回值包含正文与压缩记录：调用方可以把记录透出给用户，说明哪些内容被裁剪过。
+pub(crate) fn knowledge_context_parts(
+    data: &StoreData,
+    selected_node_id: &str,
+    goal: &str,
+) -> (String, Vec<CompressRecord>) {
     let selected = data
         .nodes
         .iter()
@@ -448,68 +481,100 @@ pub(crate) fn knowledge_context(data: &StoreData, selected_node_id: &str, goal: 
         .filter(|kp| subtree.contains(&kp.node_id))
         .collect::<Vec<_>>();
     let selected_knowledge = indexed_knowledge(&subtree_knowledge, goal);
-    let knowledge = selected_knowledge
-        .iter()
-        .map(|kp| {
-            format!(
-                "- [{}] {}：{}；依据：{}",
-                kp.kp_type,
-                kp.canonical_name,
-                truncate_chars(&kp.definition, 280),
-                truncate_chars(&kp.quote, 220)
-            )
-        })
-        .collect::<Vec<_>>();
     let knowledge_ids = selected_knowledge
         .iter()
         .map(|kp| kp.source_id.as_str())
         .collect::<HashSet<_>>();
-    let sources = data
+
+    let mut retrieval = Vec::new();
+    for kp in &selected_knowledge {
+        retrieval.push(RetrievalView {
+            source_id: format!("知识点·{}", kp.canonical_name),
+            text: format!(
+                "[{}] {}：{}；依据：{}",
+                kp.kp_type, kp.canonical_name, kp.definition, kp.quote
+            ),
+        });
+    }
+    for source in data
         .sources
         .iter()
         .filter(|source| knowledge_ids.is_empty() || knowledge_ids.contains(source.id.as_str()))
         .take(12)
-        .map(|source| {
-            format!(
-                "- 《{}》（{}）：{}",
-                source.title,
-                source.format,
-                truncate_chars(&source.excerpt, 320)
-            )
-        })
-        .collect::<Vec<_>>();
-    let inbox = data
-        .previews
-        .iter()
-        .take(8)
-        .map(|preview| {
-            let candidates = preview
-                .candidates
-                .iter()
-                .take(5)
-                .map(|candidate| candidate.canonical_name.as_str())
-                .collect::<Vec<_>>()
-                .join("、");
-            format!(
-                "- 《{}》（{}，{} 字符）：{}；候选知识点：{}",
+    {
+        retrieval.push(RetrievalView {
+            source_id: format!("来源·{}", source.title),
+            text: format!(
+                "《{}》（{}）：{}",
+                source.title, source.format, source.excerpt
+            ),
+        });
+    }
+    for preview in data.previews.iter().take(8) {
+        let candidates = preview
+            .candidates
+            .iter()
+            .take(5)
+            .map(|candidate| candidate.canonical_name.as_str())
+            .collect::<Vec<_>>()
+            .join("、");
+        retrieval.push(RetrievalView {
+            source_id: format!("收件箱·{}", preview.title),
+            text: format!(
+                "《{}》（{}，{} 字符）：{}；候选知识点：{}",
                 preview.title,
                 preview.format,
                 preview.char_count,
-                truncate_chars(&preview.excerpt, 320),
+                preview.excerpt,
                 if candidates.is_empty() {
-                    "尚未提取"
+                    "尚未提取".to_owned()
                 } else {
-                    &candidates
+                    candidates
                 }
-            )
-        })
-        .collect::<Vec<_>>();
-    format!(
-        "当前知识分支：{}\n\n知识点：\n{}\n\n来源：\n{}\n\n\
+            ),
+        });
+    }
+
+    let branch = selected
+        .map(|node| node.title.as_str())
+        .unwrap_or("我的知识");
+    let input = ContextInput {
+        system: String::new(),
+        brief: format!("当前知识分支：{branch}"),
+        observations: Vec::new(),
+        retrieval,
+        output_reserve_bytes: 0,
+    };
+    let plan = plan_compression(&input, &AGENT_CONTEXT_BUDGET).unwrap_or(CompressionPlan {
+        records: Vec::new(),
+    });
+    let Ok(view) = compress(&input, &AGENT_CONTEXT_BUDGET, &plan) else {
+        // 压缩失败说明单条内容已超出整个分区；退化为空上下文，而不是把超长正文发给模型。
+        return (
+            format!(
+                "当前知识分支：{branch}\n\n知识点：\n无\n\n来源：\n无\n\n\
+                 待整理收件箱（仅供分析；在线 Agent 不能直接执行写入）：\n空（0 篇待整理内容）"
+            ),
+            plan.records,
+        );
+    };
+    let mut knowledge = Vec::new();
+    let mut sources = Vec::new();
+    let mut inbox = Vec::new();
+    for item in &view.retrieval {
+        let text = item.text.replace('\n', " ");
+        if item.source_id.starts_with("知识点·") {
+            knowledge.push(format!("- {text}"));
+        } else if item.source_id.starts_with("来源·") {
+            sources.push(format!("- {text}"));
+        } else if item.source_id.starts_with("收件箱·") {
+            inbox.push(format!("- {text}"));
+        }
+    }
+    let body = format!(
+        "{}\n\n知识点：\n{}\n\n来源：\n{}\n\n\
          待整理收件箱（仅供分析；在线 Agent 不能直接执行写入）：\n{}",
-        selected
-            .map(|node| node.title.as_str())
-            .unwrap_or("我的知识"),
+        view.brief,
         if knowledge.is_empty() {
             "无".to_owned()
         } else {
@@ -524,8 +589,61 @@ pub(crate) fn knowledge_context(data: &StoreData, selected_node_id: &str, goal: 
             "空（0 篇待整理内容）".to_owned()
         } else {
             inbox.join("\n")
-        }
-    )
+        },
+    );
+    (body, view.records)
+}
+
+/// 上下文正文；压缩记录见 [`knowledge_context_parts`]。
+pub(crate) fn knowledge_context(data: &StoreData, selected_node_id: &str, goal: &str) -> String {
+    knowledge_context_parts(data, selected_node_id, goal).0
+}
+
+/// 为一组知识点构建倒排索引。
+///
+/// 标准名、别名、标签分别进入各自字段：别名与标签因此拿到 30 / 15 的字段权重，
+/// 而不是被压成 5 分的正文词。索引按需构建，不做跨请求缓存。
+pub(crate) fn build_knowledge_index(
+    knowledge: &[&crate::model::KnowledgePointRecord],
+) -> Result<Index, String> {
+    let canonical: Vec<Vec<&str>> = knowledge
+        .iter()
+        .map(|kp| vec![kp.canonical_name.as_str()])
+        .collect();
+    let aliases: Vec<Vec<&str>> = knowledge
+        .iter()
+        .map(|kp| kp.aliases.iter().map(String::as_str).collect())
+        .collect();
+    let tags: Vec<Vec<&str>> = knowledge
+        .iter()
+        .map(|kp| kp.tags.iter().map(String::as_str).collect())
+        .collect();
+    let texts: Vec<String> = knowledge
+        .iter()
+        .map(|kp| {
+            format!(
+                "{} {} {} {}",
+                kp.canonical_name,
+                kp.definition,
+                kp.aliases.join(" "),
+                kp.tags.join(" ")
+            )
+        })
+        .collect();
+    let docs = knowledge
+        .iter()
+        .enumerate()
+        .map(|(index, kp)| {
+            IndexDoc::with_fields(
+                kp.id.as_str(),
+                texts[index].as_str(),
+                &canonical[index],
+                &aliases[index],
+                &tags[index],
+            )
+        })
+        .collect::<Vec<_>>();
+    Index::build(&docs).map_err(|error| error.code.as_str().to_owned())
 }
 
 fn indexed_knowledge<'a>(
@@ -535,37 +653,7 @@ fn indexed_knowledge<'a>(
     if knowledge.is_empty() {
         return Vec::new();
     }
-    let documents = knowledge
-        .iter()
-        .map(|kp| {
-            (
-                kp.id.clone(),
-                format!(
-                    "{} {} {} {}",
-                    kp.canonical_name,
-                    kp.definition,
-                    kp.aliases.join(" "),
-                    kp.tags.join(" ")
-                ),
-                {
-                    let mut terms = vec![kp.canonical_name.clone()];
-                    terms.extend(kp.aliases.iter().cloned());
-                    terms.extend(kp.tags.iter().cloned());
-                    terms
-                },
-            )
-        })
-        .collect::<Vec<_>>();
-    let term_refs = documents
-        .iter()
-        .map(|(_, _, terms)| terms.iter().map(String::as_str).collect::<Vec<_>>())
-        .collect::<Vec<_>>();
-    let index_docs = documents
-        .iter()
-        .zip(term_refs.iter())
-        .map(|((id, text, _), terms)| IndexDoc::new(id, text, terms))
-        .collect::<Vec<_>>();
-    let Ok(index) = Index::build(&index_docs) else {
+    let Ok(index) = build_knowledge_index(knowledge) else {
         return knowledge.iter().take(32).copied().collect();
     };
     let Ok(result) = index.query(&Query::new(goal, 32)) else {
@@ -629,7 +717,9 @@ fn extract_json(value: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::llm::LlmBackend;
-    use crate::model::{LlmConfigRecord, PreviewRecord, empty_data};
+    use crate::model::{
+        KnowledgePointRecord, LlmConfigRecord, PreviewRecord, TreeNodeRecord, empty_data,
+    };
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::Arc;
@@ -764,6 +854,53 @@ mod tests {
         assert!(context.contains("待整理资料"));
     }
 
+    #[test]
+    fn knowledge_context_respects_the_retrieval_budget() {
+        // 单条定义超长时，compress() 必须裁剪而不是把整段正文塞进 prompt。
+        let mut data = empty_data();
+        data.nodes.push(TreeNodeRecord {
+            id: "root-personal".to_owned(),
+            parent_id: None,
+            title: "我的知识".to_owned(),
+            depth: 0,
+            order_key: 0,
+            mastery: 0,
+            gap: false,
+        });
+        data.knowledge_points.push(KnowledgePointRecord {
+            id: "kp-1".to_owned(),
+            node_id: "root-personal".to_owned(),
+            source_id: "src-1".to_owned(),
+            canonical_name: "超长知识点".to_owned(),
+            definition: "定义".repeat(60_000),
+            kp_type: "概念".to_owned(),
+            difficulty: 3,
+            quote: "依据".to_owned(),
+            tags: Vec::new(),
+            aliases: Vec::new(),
+            status: "active".to_owned(),
+        });
+        let (context, records) = knowledge_context_parts(&data, "root-personal", "超长知识点");
+        assert!(
+            !records.is_empty(),
+            "超预算内容必须留下压缩记录，而不是静默丢弃"
+        );
+        // Retrieval 分区上限是 320_000 × 25% = 80_000 字节，正文必须落在预算内。
+        assert!(
+            context.len() <= 320_000,
+            "上下文长度 {} 超出总预算",
+            context.len()
+        );
+    }
+
+    #[test]
+    fn knowledge_context_parts_is_empty_safe() {
+        let data = empty_data();
+        let (context, records) = knowledge_context_parts(&data, "root-personal", "任意目标");
+        assert!(context.contains("我的知识"));
+        assert!(context.contains("待整理收件箱"));
+        assert!(records.is_empty(), "空资料不应产生压缩记录");
+    }
     #[test]
     fn auto_router_detects_multi_step_goals() {
         assert!(should_decompose(

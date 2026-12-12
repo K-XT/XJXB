@@ -114,6 +114,7 @@ pub async fn complete(
     messages: Vec<ChatMessage>,
     response_json: bool,
     max_tokens: u32,
+    timeout_override: Option<Duration>,
 ) -> Result<String, String> {
     let base_url = normalized_chat_url(&config.base_url);
     let payload_messages = messages
@@ -132,7 +133,7 @@ pub async fn complete(
     }
     let client = Client::builder()
         .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(180))
+        .timeout(timeout_override.unwrap_or(Duration::from_secs(180)))
         .build()
         .map_err(|error| format!("无法创建模型客户端：{error}"))?;
     let response = client
@@ -178,15 +179,34 @@ pub async fn complete(
     Ok(truncate(&content, MAX_RESPONSE_CHARS))
 }
 
+/// Agent 单次模型调用的超时上限（秒）。
+///
+/// 必须严格小于 `AGENT_TIMEOUT_SECONDS`：状态机的截止时间只在轮与轮之间检查，
+/// 单次调用一旦阻塞超过截止时间，`agent.timeout` 就永远不会触发。
+pub const AGENT_MODEL_CALL_TIMEOUT_SECONDS: u64 = 150;
+
+/// 单次模型调用（Agent 与非 Agent 路径共用）。
+///
+/// `timeout_override` 为 `None` 时沿用各通道的默认超时；Agent 路径传入
+/// [`AGENT_MODEL_CALL_TIMEOUT_SECONDS`]，保证单次调用不会拖过 Agent 截止时间。
 pub async fn complete_with_backend(
     backend: &LlmBackend<'_>,
     messages: Vec<ChatMessage>,
     response_json: bool,
     max_tokens: u32,
+    timeout_override: Option<Duration>,
 ) -> Result<String, String> {
     match backend {
         LlmBackend::OpenAi { config, key } => {
-            complete(config, key, messages, response_json, max_tokens).await
+            complete(
+                config,
+                key,
+                messages,
+                response_json,
+                max_tokens,
+                timeout_override,
+            )
+            .await
         }
         LlmBackend::WorkBuddy { broker_url, model } => {
             workbuddy::chat(
@@ -197,6 +217,7 @@ pub async fn complete_with_backend(
                     .map(|message| (message.role.to_owned(), message.content))
                     .collect(),
                 max_tokens,
+                timeout_override,
             )
             .await
         }
@@ -213,6 +234,7 @@ pub async fn test_connection(config: &LlmConfigRecord, key: &str) -> Result<Stri
         ],
         false,
         16,
+        None,
     )
     .await
 }
@@ -271,6 +293,7 @@ mod tests {
             ],
             false,
             16,
+            None,
         ))
         .expect("live model response");
         assert!(!result.trim().is_empty());

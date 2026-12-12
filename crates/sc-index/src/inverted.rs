@@ -7,9 +7,9 @@ use crate::api::{
 };
 use crate::normalize::{normalize, truncate_chars};
 use crate::rules::{
-    FLAG_CANONICAL, FLAG_TEXT, MAX_DOCS, MAX_MATCHED_TERMS, MAX_QUERY_TOKENS, MAX_STOPWORDS,
-    MAX_SYNONYMS, MAX_TERMS_PER_DOC, MAX_TOKEN_CHARS, MAX_TOKENS_PER_DOC, MAX_TOP_K, STOPWORDS,
-    WEIGHT_CANONICAL, WEIGHT_TEXT,
+    FLAG_ALIAS, FLAG_CANONICAL, FLAG_TAG, FLAG_TEXT, MAX_DOCS, MAX_MATCHED_TERMS, MAX_QUERY_TOKENS,
+    MAX_STOPWORDS, MAX_SYNONYMS, MAX_TERMS_PER_DOC, MAX_TOKEN_CHARS, MAX_TOKENS_PER_DOC, MAX_TOP_K,
+    STOPWORDS, WEIGHT_ALIAS, WEIGHT_CANONICAL, WEIGHT_TAG, WEIGHT_TEXT,
 };
 use crate::score::{bm25_milli, idf_milli};
 use crate::tokenize::Tokenizer;
@@ -41,6 +41,16 @@ fn err(code: IndexErrorCode, field: crate::api::Field) -> IndexError {
     }
 }
 
+/// 词条所属字段对应的权重。
+fn weight_for(flag: u8) -> u32 {
+    match flag {
+        FLAG_CANONICAL => WEIGHT_CANONICAL,
+        FLAG_ALIAS => WEIGHT_ALIAS,
+        FLAG_TAG => WEIGHT_TAG,
+        _ => WEIGHT_TEXT,
+    }
+}
+
 fn push(map: &mut BTreeMap<String, (u32, u8)>, raw: &str, flag: u8, options: &BuildOptions<'_>) {
     let key = truncate_chars(&normalize(raw), MAX_TOKEN_CHARS).to_owned();
     if key.is_empty()
@@ -55,11 +65,7 @@ fn push(map: &mut BTreeMap<String, (u32, u8)>, raw: &str, flag: u8, options: &Bu
         .find(|(alias, _)| *alias == key)
         .map(|(_, canonical)| *canonical)
         .unwrap_or(key.as_str());
-    let weight = if flag == FLAG_CANONICAL {
-        WEIGHT_CANONICAL
-    } else {
-        WEIGHT_TEXT
-    };
+    let weight = weight_for(flag);
     let entry = map.entry(mapped.to_owned()).or_insert((0, 0));
     entry.0 = entry.0.saturating_add(weight);
     entry.1 |= flag;
@@ -110,6 +116,12 @@ pub(crate) fn build(
         let mut local: BTreeMap<String, (u32, u8)> = BTreeMap::new();
         for term in doc.terms.iter().take(MAX_TERMS_PER_DOC) {
             push(&mut local, term, FLAG_CANONICAL, options);
+        }
+        for alias in doc.aliases.iter().take(MAX_TERMS_PER_DOC) {
+            push(&mut local, alias, FLAG_ALIAS, options);
+        }
+        for tag in doc.tags.iter().take(MAX_TERMS_PER_DOC) {
+            push(&mut local, tag, FLAG_TAG, options);
         }
         let mut tokens = tokenizer.cut(doc.text);
         if tokens.len() > MAX_TOKENS_PER_DOC {

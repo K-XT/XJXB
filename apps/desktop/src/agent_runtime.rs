@@ -4,18 +4,23 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+use sc_agent::context::{
+    CompressionPlan, ContextInput, ObservationView, compress, plan_compression,
+};
 use sc_agent::{
     AGENT_UPSTREAM_FAILED, Agent, AgentError, AgentOutcome, AgentState, ArgValue, Args, BudgetPort,
     CancelSignal, ClockPort, GatewayPort, GatewayReply, Observation, ObservationStatus, PlanDraft,
     PlanStepDraft, PortSet, RunInput, RuntimeConfig, ToolCall, ToolMeta, ToolPort,
 };
-use sc_index::api::{Index, IndexDoc, Query};
+use sc_index::api::Query;
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::agent_progress::AgentRunControl;
-use crate::agent_smart::knowledge_context;
-use crate::llm::{ChatMessage, LlmBackend, complete_with_backend};
+use crate::agent_smart::{AGENT_CONTEXT_BUDGET, build_knowledge_index, knowledge_context};
+use crate::llm::{
+    AGENT_MODEL_CALL_TIMEOUT_SECONDS, ChatMessage, LlmBackend, complete_with_backend,
+};
 use crate::model::{
     AgentPlanView, AgentRunResponse, AgentStepView, LlmConfigRecord, StoreData, new_id,
     truncate_chars,
@@ -25,6 +30,9 @@ use crate::response_style::agent_instruction;
 const MAX_TOOL_STEPS: u8 = 6;
 const MAX_MODEL_ROUNDS: u8 = 8;
 const AGENT_TIMEOUT_SECONDS: u64 = 180;
+
+// 状态机只在轮与轮之间检查截止时间；单次模型调用若能拖过它，agent.timeout 永不触发。
+const _: () = assert!(AGENT_MODEL_CALL_TIMEOUT_SECONDS < AGENT_TIMEOUT_SECONDS);
 
 const TOOL_METAS: [ToolMeta; 4] = [
     ToolMeta {
@@ -74,11 +82,25 @@ impl OwnedLlmBackend {
                 match self {
                     Self::OpenAi { config, key } => {
                         let backend = LlmBackend::OpenAi { config, key };
-                        complete_with_backend(&backend, messages, response_json, max_tokens).await
+                        complete_with_backend(
+                            &backend,
+                            messages,
+                            response_json,
+                            max_tokens,
+                            Some(Duration::from_secs(AGENT_MODEL_CALL_TIMEOUT_SECONDS)),
+                        )
+                        .await
                     }
                     Self::WorkBuddy { broker_url, model } => {
                         let backend = LlmBackend::WorkBuddy { broker_url, model };
-                        complete_with_backend(&backend, messages, response_json, max_tokens).await
+                        complete_with_backend(
+                            &backend,
+                            messages,
+                            response_json,
+                            max_tokens,
+                            Some(Duration::from_secs(AGENT_MODEL_CALL_TIMEOUT_SECONDS)),
+                        )
+                        .await
                     }
                 }
             };
@@ -166,16 +188,7 @@ impl GatewayPort for ModelGateway {
                     .join("\n")
             })
             .unwrap_or_else(|| "未提供计划".to_owned());
-        let observation_text = if self.observations.is_empty() {
-            "尚无工具结果".to_owned()
-        } else {
-            self.observations
-                .iter()
-                .enumerate()
-                .map(|(index, value)| format!("观察 {}：{}", index + 1, value))
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
+        let observation_text = self.observation_text();
         let output = self
             .backend
             .complete_blocking(
@@ -226,6 +239,51 @@ impl GatewayPort for ModelGateway {
 }
 
 impl ModelGateway {
+    /// 把累积的工具观察渲染成受配额约束的文本。
+    ///
+    /// 观察作为 `ToolObservation` 分区进入 `sc-agent::context`，由 `compress()` 统一截断。
+    /// 旧实现把 `observations` 无上限拼接后每轮全量重发，长任务下 token 成本线性失控；
+    /// 现在超配额的部分会被确定性裁剪，并把裁剪事实并入文本，让模型知道资料不完整。
+    fn observation_text(&self) -> String {
+        if self.observations.is_empty() {
+            return "尚无工具结果".to_owned();
+        }
+        let items = self
+            .observations
+            .iter()
+            .enumerate()
+            .map(|(index, value)| ObservationView {
+                step: u8::try_from(index + 1).unwrap_or(u8::MAX),
+                tool: "tool".to_owned(),
+                status: "ok".to_owned(),
+                code: None,
+                text: value.clone(),
+            })
+            .collect::<Vec<_>>();
+        let input = ContextInput {
+            system: String::new(),
+            brief: String::new(),
+            observations: items,
+            retrieval: Vec::new(),
+            output_reserve_bytes: 0,
+        };
+        let plan = plan_compression(&input, &AGENT_CONTEXT_BUDGET).unwrap_or(CompressionPlan {
+            records: Vec::new(),
+        });
+        let Ok(view) = compress(&input, &AGENT_CONTEXT_BUDGET, &plan) else {
+            return "工具观察超出上下文预算，无法完整提供；请基于已有计划谨慎作答。".to_owned();
+        };
+        let mut text = view
+            .observations
+            .iter()
+            .map(|item| format!("观察 {}：{}", item.step, item.text))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if view.truncated {
+            text.push_str("\n（较早的观察已按上下文预算截断）");
+        }
+        text
+    }
     fn plan(&self, goal: &str) -> Result<GatewayReply, AgentError> {
         self.control
             .emit("planning", "计划器", "正在拆解任务与选择工具", "running");
@@ -546,36 +604,8 @@ fn cancelled_response(control: &AgentRunControl, mode: &str) -> AgentRunResponse
 }
 
 fn search_detail(data: &StoreData, query: &str) -> String {
-    let documents = data
-        .knowledge_points
-        .iter()
-        .map(|kp| {
-            let mut terms = vec![kp.canonical_name.clone()];
-            terms.extend(kp.aliases.iter().cloned());
-            terms.extend(kp.tags.iter().cloned());
-            (
-                kp.id.clone(),
-                format!(
-                    "{} {} {} {}",
-                    kp.canonical_name,
-                    kp.definition,
-                    kp.aliases.join(" "),
-                    kp.tags.join(" ")
-                ),
-                terms,
-            )
-        })
-        .collect::<Vec<_>>();
-    let term_refs = documents
-        .iter()
-        .map(|(_, _, terms)| terms.iter().map(String::as_str).collect::<Vec<_>>())
-        .collect::<Vec<_>>();
-    let docs = documents
-        .iter()
-        .zip(term_refs.iter())
-        .map(|((id, text, _), terms)| IndexDoc::new(id, text, terms))
-        .collect::<Vec<_>>();
-    let Ok(index) = Index::build(&docs) else {
+    let knowledge = data.knowledge_points.iter().collect::<Vec<_>>();
+    let Ok(index) = build_knowledge_index(&knowledge) else {
         return "索引构建失败。".to_owned();
     };
     let Ok(result) = index.query(&Query::new(query, 8)) else {
